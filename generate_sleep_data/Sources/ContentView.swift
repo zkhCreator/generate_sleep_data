@@ -1,5 +1,5 @@
 /// Purpose:
-/// Root SwiftUI screen for quickly configuring and writing sleep or HRV data into Health.
+/// Root SwiftUI screen for configuring and writing synthetic data into Health.
 ///
 /// Responsibilities:
 /// Present the mode switcher and mode-specific forms, surface authorization
@@ -24,7 +24,7 @@ struct ContentView: View {
                             Text(mode.title).tag(mode)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 }
 
                 Section("Health 权限") {
@@ -60,6 +60,10 @@ struct ContentView: View {
 
                 if viewModel.showsRestingHeartRateControls {
                     restingHeartRateSections
+                }
+
+                if viewModel.showsBMRControls {
+                    bmrSections
                 }
 
                 if viewModel.showsWorkoutControls {
@@ -322,6 +326,70 @@ struct ContentView: View {
             }
         } footer: {
             Text("会按所选天数，每天写入 1 条 restingHeartRate sample（单位 次/分），数值围绕设定的基准值逐日波动。清除入口只会删除当前范围内由本 app 写入的静息心率记录。")
+        }
+    }
+
+    @ViewBuilder
+    private var bmrSections: some View {
+        Section("快速预设") {
+            ForEach(BMRPreset.allCases) { preset in
+                Button {
+                    viewModel.apply(preset)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(preset.title)
+                            .font(.headline)
+                        Text(preset.subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+
+        Section("生成参数") {
+            DatePicker(
+                "最后一天",
+                selection: bmrEndDateBinding,
+                displayedComponents: [.date]
+            )
+
+            Stepper(value: bmrDaysBinding, in: 1...365) {
+                LabeledContent("覆盖天数", value: "\(viewModel.bmrRequest.days) 天")
+            }
+
+            Stepper(value: averageBMRBinding, in: 800...3000, step: 25) {
+                LabeledContent("每日 BMR", value: "\(viewModel.bmrRequest.averageKilocaloriesPerDay) 千卡")
+            }
+
+            Text(viewModel.bmrScheduleSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
+            Button {
+                Task {
+                    await viewModel.performPrimaryAction()
+                }
+            } label: {
+                actionLabel
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+
+            if viewModel.showsClearButton {
+                Button(role: .destructive) {
+                    isShowingDeleteConfirmation = true
+                } label: {
+                    Text(viewModel.clearButtonTitle)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                }
+                .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+            }
+        } footer: {
+            Text("会按所选天数，每天写入 1 条 basalEnergyBurned sample（单位 千卡），数值围绕设定的每日 BMR 轻微波动。清除入口只会删除当前范围内由本 app 写入的 BMR 记录。")
         }
     }
 
@@ -637,6 +705,27 @@ struct ContentView: View {
         Binding(
             get: { viewModel.restingHeartRateRequest.averageBeatsPerMinute },
             set: { viewModel.restingHeartRateRequest.averageBeatsPerMinute = $0 }
+        )
+    }
+
+    private var bmrEndDateBinding: Binding<Date> {
+        Binding(
+            get: { viewModel.bmrRequest.endDate },
+            set: { viewModel.bmrRequest.endDate = $0 }
+        )
+    }
+
+    private var bmrDaysBinding: Binding<Int> {
+        Binding(
+            get: { viewModel.bmrRequest.days },
+            set: { viewModel.bmrRequest.days = $0 }
+        )
+    }
+
+    private var averageBMRBinding: Binding<Int> {
+        Binding(
+            get: { viewModel.bmrRequest.averageKilocaloriesPerDay },
+            set: { viewModel.bmrRequest.averageKilocaloriesPerDay = $0 }
         )
     }
 

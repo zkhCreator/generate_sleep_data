@@ -1,9 +1,9 @@
 /// Purpose:
-/// Unit tests for the pure generation rules behind sleep and HRV writes.
+/// Unit tests for the pure generation rules behind synthetic Health data writes.
 ///
 /// Responsibilities:
-/// Verify the nightly sleep expansion logic, today's HRV timestamp composition,
-/// and the default heuristics without talking to HealthKit or SwiftUI.
+/// Verify date expansion, value variation, interval consistency, and default
+/// heuristics without talking to HealthKit or SwiftUI.
 ///
 /// Non-Goals:
 /// These tests do not validate entitlements, permissions, or real Health writes.
@@ -279,6 +279,53 @@ final class GenerateSleepDataTests: XCTestCase {
         )
 
         XCTAssertTrue(request.makeSessions(calendar: calendar).isEmpty)
+    }
+
+    func test_defaultBMRRequest_coversOneYearAtFifteenHundredKilocalories() {
+        let now = makeDate(year: 2026, month: 4, day: 11, hour: 9, minute: 30)
+
+        let request = BMRGenerationRequest.default(calendar: calendar, now: now)
+
+        XCTAssertEqual(request.endDate, makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0))
+        XCTAssertEqual(request.days, 365)
+        XCTAssertEqual(request.averageKilocaloriesPerDay, 1500)
+        XCTAssertEqual(request.makeSamples(calendar: calendar).count, 365)
+    }
+
+    func test_bmrMakeSamples_buildsOrderedFullDayIntervalsWithSmallVariation() throws {
+        let request = BMRGenerationRequest(
+            endDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),
+            days: 30,
+            averageKilocaloriesPerDay: 1500
+        )
+
+        let samples = request.makeSamples(calendar: calendar)
+
+        XCTAssertEqual(samples.count, 30)
+        let first = try XCTUnwrap(samples.first)
+        let last = try XCTUnwrap(samples.last)
+        XCTAssertEqual(first.interval.start, makeDate(year: 2026, month: 3, day: 13, hour: 0, minute: 0))
+        XCTAssertEqual(last.interval.start, makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0))
+        XCTAssertEqual(last.interval.end, makeDate(year: 2026, month: 4, day: 12, hour: 0, minute: 0))
+
+        for (previous, current) in zip(samples, samples.dropFirst()) {
+            XCTAssertEqual(previous.interval.end, current.interval.start)
+        }
+        for sample in samples {
+            XCTAssertEqual(sample.interval.duration, 24 * 60 * 60)
+            XCTAssertEqual(sample.kilocalories, 1500, accuracy: 30)
+        }
+        XCTAssertGreaterThan(Set(samples.map(\.kilocalories)).count, 5)
+    }
+
+    func test_bmrMakeSamples_zeroBaselineProducesNothing() {
+        let request = BMRGenerationRequest(
+            endDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),
+            days: 30,
+            averageKilocaloriesPerDay: 0
+        )
+
+        XCTAssertTrue(request.makeSamples(calendar: calendar).isEmpty)
     }
 
     func test_defaultMenstrualRequest_coversOneYearOfRegularCycles() {

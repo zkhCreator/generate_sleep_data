@@ -1,16 +1,15 @@
 /// Purpose:
-/// HealthKit adapter that writes synthetic sleep and HRV samples into Apple Health.
+/// HealthKit adapter that writes synthetic samples into Apple Health.
 ///
 /// Responsibilities:
 /// Request the minimum write authorization needed by the current mode, persist
-/// sleep-analysis samples or today's HRV sample, print the outgoing write payload
-/// to the console for debugging, and delete previously generated sleep samples
-/// inside a requested time range.
+/// the generated samples, print outgoing payloads for debugging, and delete
+/// previously generated samples inside a requested time range.
 ///
 /// Inputs and Outputs:
-/// Input is either a `SleepGenerationRequest` or an `HRVWriteRequest`. Output is
-/// a typed write/delete result describing the affected sample count, or an error
-/// when HealthKit is unavailable or unauthorized.
+/// Input is a mode-specific generation request. Output is a typed write/delete
+/// result describing the affected sample count, or an error when HealthKit is
+/// unavailable or unauthorized.
 ///
 /// Non-Goals:
 /// This file does not own UI state, generation rules, or read back history.
@@ -23,12 +22,14 @@ protocol HealthDataWriting: AnyObject {
     func writeSleepData(for request: SleepGenerationRequest) async throws -> SleepWriteResult
     func writeHRVData(for request: HRVWriteRequest) async throws -> HRVWriteResult
     func writeRestingHeartRateData(for request: RestingHeartRateGenerationRequest) async throws -> RestingHeartRateWriteResult
+    func writeBMRData(for request: BMRGenerationRequest) async throws -> BMRWriteResult
     func writeWorkoutData(for request: WorkoutGenerationRequest) async throws -> WorkoutWriteResult
     func writeStepData(for request: StepGenerationRequest) async throws -> StepWriteResult
     func writeMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualWriteResult
     func deleteGeneratedSleepData(for request: SleepGenerationRequest) async throws -> SleepDeleteResult
     func deleteGeneratedHRVData(for request: HRVWriteRequest) async throws -> HRVDeleteResult
     func deleteGeneratedRestingHeartRateData(for request: RestingHeartRateGenerationRequest) async throws -> RestingHeartRateDeleteResult
+    func deleteGeneratedBMRData(for request: BMRGenerationRequest) async throws -> BMRDeleteResult
     func deleteGeneratedWorkoutData(for request: WorkoutGenerationRequest) async throws -> WorkoutDeleteResult
     func deleteGeneratedStepData(for request: StepGenerationRequest) async throws -> StepDeleteResult
     func deleteGeneratedMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualDeleteResult
@@ -72,6 +73,19 @@ struct RestingHeartRateWriteResult: Equatable {
 }
 
 struct RestingHeartRateDeleteResult: Equatable {
+    let deletedSampleCount: Int
+}
+
+struct BMRWriteResult: Equatable {
+    let batchID: String
+    let sampleCount: Int
+    let baselineKilocaloriesPerDay: Int
+    let totalKilocalories: Double
+    let firstDate: Date
+    let lastDate: Date
+}
+
+struct BMRDeleteResult: Equatable {
     let deletedSampleCount: Int
 }
 
@@ -121,6 +135,7 @@ enum HealthStoreError: LocalizedError {
     case sleepTypeUnavailable
     case hrvTypeUnavailable
     case restingHeartRateTypeUnavailable
+    case bmrTypeUnavailable
     case workoutTypeUnavailable
     case stepTypeUnavailable
     case menstrualTypeUnavailable
@@ -128,6 +143,7 @@ enum HealthStoreError: LocalizedError {
     case emptySleepRequest
     case emptyHRVRequest
     case emptyRestingHeartRateRequest
+    case emptyBMRRequest
     case emptyWorkoutRequest
     case emptyStepRequest
     case emptyMenstrualRequest
@@ -142,6 +158,8 @@ enum HealthStoreError: LocalizedError {
             return "当前系统无法创建 HRV 类型。"
         case .restingHeartRateTypeUnavailable:
             return "当前系统无法创建 restingHeartRate 类型。"
+        case .bmrTypeUnavailable:
+            return "当前系统无法创建 basalEnergyBurned 类型。"
         case .workoutTypeUnavailable:
             return "当前系统无法创建 workout 类型。"
         case .stepTypeUnavailable:
@@ -156,6 +174,8 @@ enum HealthStoreError: LocalizedError {
             return "没有可写入的 HRV 数据。请检查天数设置。"
         case .emptyRestingHeartRateRequest:
             return "没有可写入的静息心率数据。请检查天数和静息心率设置。"
+        case .emptyBMRRequest:
+            return "没有可写入的 BMR 数据。请检查天数和每日千卡设置。"
         case .emptyWorkoutRequest:
             return "没有可写入的锻炼数据。请检查天数和每周次数。"
         case .emptyStepRequest:
@@ -345,6 +365,53 @@ final class HealthKitStore: HealthDataWriting {
             baselineBeatsPerMinute: request.averageBeatsPerMinute,
             firstDate: firstSample.date,
             lastDate: lastSample.date
+        )
+    }
+
+    func writeBMRData(for request: BMRGenerationRequest) async throws -> BMRWriteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .bmr).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let bmrType = try requireBMRType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyBMRRequest
+        }
+
+        let batchID = UUID().uuidString
+        let samples = daySamples.map { daySample in
+            HKQuantitySample(
+                type: bmrType,
+                quantity: HKQuantity(unit: .kilocalorie(), doubleValue: daySample.kilocalories),
+                start: daySample.interval.start,
+                end: daySample.interval.end,
+                metadata: [
+                    HKMetadataKeyWasUserEntered: true,
+                    Self.batchIDKey: batchID,
+                    Self.sampleKindKey: "basalEnergyBurned",
+                ]
+            )
+        }
+        logBMRWrite(batchID: batchID, request: request, sampleCount: samples.count)
+
+        for chunk in stride(from: 0, to: samples.count, by: 1000) {
+            let upperBound = min(chunk + 1000, samples.count)
+            try await save(Array(samples[chunk..<upperBound]))
+        }
+        print("[HealthWrite][BMR] save succeeded. batchID=\(batchID) sampleCount=\(samples.count)")
+
+        return BMRWriteResult(
+            batchID: batchID,
+            sampleCount: samples.count,
+            baselineKilocaloriesPerDay: request.averageKilocaloriesPerDay,
+            totalKilocalories: daySamples.reduce(0) { $0 + $1.kilocalories },
+            firstDate: firstSample.interval.start,
+            lastDate: lastSample.interval.start
         )
     }
 
@@ -538,6 +605,33 @@ final class HealthKitStore: HealthDataWriting {
         return RestingHeartRateDeleteResult(deletedSampleCount: deletedSampleCount)
     }
 
+    func deleteGeneratedBMRData(for request: BMRGenerationRequest) async throws -> BMRDeleteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .bmr).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let bmrType = try requireBMRType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyBMRRequest
+        }
+
+        let datePredicate = HKQuery.predicateForSamples(
+            withStart: firstSample.interval.start,
+            end: lastSample.interval.end,
+            options: .strictStartDate
+        )
+        let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: Self.batchIDKey)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, metadataPredicate])
+        let deletedSampleCount = try await deleteObjects(of: bmrType, predicate: predicate)
+
+        return BMRDeleteResult(deletedSampleCount: deletedSampleCount)
+    }
+
     func deleteGeneratedWorkoutData(for request: WorkoutGenerationRequest) async throws -> WorkoutDeleteResult {
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthStoreError.healthDataUnavailable
@@ -721,6 +815,8 @@ final class HealthKitStore: HealthDataWriting {
             return HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN)
         case .restingHeartRate:
             return HKObjectType.quantityType(forIdentifier: .restingHeartRate)
+        case .bmr:
+            return HKObjectType.quantityType(forIdentifier: .basalEnergyBurned)
         case .workout:
             return HKObjectType.workoutType()
         case .steps:
@@ -739,6 +835,8 @@ final class HealthKitStore: HealthDataWriting {
                 throw HealthStoreError.hrvTypeUnavailable
             case .restingHeartRate:
                 throw HealthStoreError.restingHeartRateTypeUnavailable
+            case .bmr:
+                throw HealthStoreError.bmrTypeUnavailable
             case .workout:
                 throw HealthStoreError.workoutTypeUnavailable
             case .steps:
@@ -753,7 +851,7 @@ final class HealthKitStore: HealthDataWriting {
 
     private func shareTypes(for mode: HealthDataMode) throws -> Set<HKSampleType> {
         switch mode {
-        case .sleep, .hrv, .restingHeartRate, .steps, .menstrual:
+        case .sleep, .hrv, .restingHeartRate, .bmr, .steps, .menstrual:
             return [try requireSampleType(for: mode)]
         case .workout:
             var types: Set<HKSampleType> = [HKObjectType.workoutType()]
@@ -794,6 +892,14 @@ final class HealthKitStore: HealthDataWriting {
         }
 
         return restingHeartRateType
+    }
+
+    private func requireBMRType() throws -> HKQuantityType {
+        guard let bmrType = HKObjectType.quantityType(forIdentifier: .basalEnergyBurned) else {
+            throw HealthStoreError.bmrTypeUnavailable
+        }
+
+        return bmrType
     }
 
     private func requireStepType() throws -> HKQuantityType {
@@ -1017,6 +1123,23 @@ final class HealthKitStore: HealthDataWriting {
             sampleTime=\(Self.consoleTimeFormatter.string(from: request.sampleTime))
             days=\(request.days)
             averageBeatsPerMinute=\(request.averageBeatsPerMinute)
+            sampleCount=\(sampleCount)
+            """
+        )
+    }
+
+    private func logBMRWrite(
+        batchID: String,
+        request: BMRGenerationRequest,
+        sampleCount: Int
+    ) {
+        print(
+            """
+            [HealthWrite][BMR] preparing save.
+            batchID=\(batchID)
+            endDate=\(Self.consoleDateFormatter.string(from: request.endDate))
+            days=\(request.days)
+            averageKilocaloriesPerDay=\(request.averageKilocaloriesPerDay)
             sampleCount=\(sampleCount)
             """
         )

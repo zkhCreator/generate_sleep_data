@@ -4,7 +4,7 @@
 // Responsibilities:
 // Declare the iOS app target, wire the HealthKit entitlement, and provide the
 // privacy strings, signing settings, app display name, and export-compliance
-// metadata required to write sleep and HRV samples into Apple Health.
+// metadata required to write the supported samples into Apple Health.
 //
 // Non-Goals:
 // This file does not describe runtime behavior or business logic.
@@ -31,8 +31,8 @@ let project = Project(
             infoPlist: .extendingDefault(
                 with: [
                     "CFBundleDisplayName": .string(displayName),
-                    "NSHealthShareUsageDescription": "需要读取 Health 中与你授权的睡眠、HRV、静息心率、锻炼、步数和经期记录状态，用于确认权限状态并校验写入结果。",
-                    "NSHealthUpdateUsageDescription": "需要将生成的 sleep data、HRV、静息心率、锻炼、步数和经期记录写入 Health，便于快速构造测试用健康记录。",
+                    "NSHealthShareUsageDescription": "需要读取 Health 中与你授权的睡眠、HRV、静息心率、BMR、锻炼、步数和经期记录状态，用于确认权限状态并校验写入结果。",
+                    "NSHealthUpdateUsageDescription": "需要将生成的 sleep data、HRV、静息心率、BMR、锻炼、步数和经期记录写入 Health，便于快速构造测试用健康记录。",
                     "ITSAppUsesNonExemptEncryption": .boolean(false),
                     "UILaunchScreen": [
                         "UIColorName": "",

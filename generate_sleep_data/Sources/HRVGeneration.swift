@@ -1,13 +1,13 @@
 /// Purpose:
-/// Pure request models for writing today's HRV data into Health.
+/// Shared Health data modes and pure request models for writing HRV data.
 ///
 /// Responsibilities:
-/// Define the UI-facing mode and anomaly-oriented HRV presets, and combine
-/// today's date with a chosen time into a concrete HRV sample timestamp.
+/// Define the UI-facing modes and anomaly-oriented HRV presets, and combine a
+/// selected date with a chosen time into concrete HRV sample timestamps.
 ///
 /// Inputs and Outputs:
-/// Inputs are the selected data mode, today's HRV record date, the chosen time,
-/// and a preset value. Output is a single timestamp plus HRV value in
+/// Inputs are the selected data mode, HRV range end date, chosen time, day count,
+/// and a preset value. Output is an ordered set of dated HRV values in
 /// milliseconds that the HealthKit layer can persist.
 ///
 /// Non-Goals:
@@ -18,6 +18,7 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
     case sleep
     case hrv
     case restingHeartRate
+    case bmr
     case workout
     case steps
     case menstrual
@@ -32,6 +33,8 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "HRV"
         case .restingHeartRate:
             return "静息心率"
+        case .bmr:
+            return "BMR"
         case .workout:
             return "锻炼"
         case .steps:
@@ -49,6 +52,8 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "HRV Data"
         case .restingHeartRate:
             return "静息心率数据"
+        case .bmr:
+            return "BMR 数据"
         case .workout:
             return "锻炼数据"
         case .steps:
