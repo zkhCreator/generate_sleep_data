@@ -3,7 +3,8 @@
 ///
 /// Responsibilities:
 /// Present the mode switcher and mode-specific forms, surface authorization
-/// state, and trigger the view model's async actions.
+/// state and wrist-temperature constraints, and trigger per-module or batch
+/// authorization, generation, and deletion actions in the view model.
 ///
 /// Non-Goals:
 /// This file does not talk to HealthKit directly or own the date-calculation rules.
@@ -42,12 +43,44 @@ struct ContentView: View {
                         }
                     }
 
-                    Button("仅授权 Health") {
+                    Button("仅授权当前模块") {
                         Task {
                             await viewModel.requestHealthAccess()
                         }
                     }
                     .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+
+                    Button("一键授权所有模块") {
+                        Task {
+                            await viewModel.requestAllHealthAccess()
+                        }
+                    }
+                    .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+                }
+
+                Section {
+                    Button {
+                        Task {
+                            await viewModel.generateAllData()
+                        }
+                    } label: {
+                        if viewModel.isWorking {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                Spacer()
+                            }
+                        } else {
+                            Text("一键生成所有可写模块")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+                } header: {
+                    Text("批量操作")
+                } footer: {
+                    Text("使用各模块当前参数依次生成。手腕温度为 Apple 限定的只读类型，会自动跳过；某个模块失败时仍会继续处理其余模块。")
                 }
 
                 if viewModel.showsSleepControls {
@@ -76,6 +109,18 @@ struct ContentView: View {
 
                 if viewModel.showsMenstrualControls {
                     menstrualSections
+                }
+
+                if viewModel.showsBodyTemperatureControls {
+                    bodyTemperatureSections
+                }
+
+                if viewModel.showsWristTemperatureControls {
+                    wristTemperatureSections
+                }
+
+                if viewModel.showsWeightControls {
+                    weightSections
                 }
 
                 if let statusMessage = viewModel.statusMessage {
@@ -596,6 +641,167 @@ struct ContentView: View {
     }
 
     @ViewBuilder
+    private var bodyTemperatureSections: some View {
+        Section("快速预设") {
+            ForEach(BodyMeasurementPreset.allCases) { preset in
+                Button {
+                    viewModel.applyBodyTemperature(preset)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(preset.title)
+                            .font(.headline)
+                        Text(preset.subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+
+        Section("生成参数") {
+            DatePicker(
+                "最后一天",
+                selection: bodyTemperatureEndDateBinding,
+                displayedComponents: [.date]
+            )
+
+            DatePicker(
+                "记录时间",
+                selection: bodyTemperatureTimeBinding,
+                displayedComponents: [.hourAndMinute]
+            )
+
+            Stepper(value: bodyTemperatureDaysBinding, in: 1...365) {
+                LabeledContent("覆盖天数", value: "\(viewModel.bodyTemperatureRequest.days) 天")
+            }
+
+            Stepper(value: bodyTemperatureValueBinding, in: 34.0...42.0, step: 0.1) {
+                LabeledContent(
+                    "基准体温",
+                    value: "\(viewModel.bodyTemperatureRequest.baselineDegreesCelsius.formatted(.number.precision(.fractionLength(1))))°C"
+                )
+            }
+
+            Text(viewModel.bodyTemperatureScheduleSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
+            Button {
+                Task {
+                    await viewModel.performPrimaryAction()
+                }
+            } label: {
+                actionLabel
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+
+            Button(role: .destructive) {
+                isShowingDeleteConfirmation = true
+            } label: {
+                Text(viewModel.clearButtonTitle)
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+        } footer: {
+            Text("每天写入 1 条 bodyTemperature sample（单位 °C），并标记为用户录入。删除入口只删除当前范围内由本 app 写入的体温记录。")
+        }
+    }
+
+    @ViewBuilder
+    private var wristTemperatureSections: some View {
+        Section("HealthKit 限制") {
+            Label("手腕温度仅支持读取", systemImage: "lock.shield")
+                .font(.headline)
+
+            Text("Apple 将 appleSleepingWristTemperature 定义为只读类型。第三方 app 可以请求读取权限，但不能请求写入权限、伪造样本或删除 Apple Watch 记录。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Button("申请读取手腕温度权限") {
+                Task {
+                    await viewModel.requestHealthAccess()
+                }
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+        }
+    }
+
+    @ViewBuilder
+    private var weightSections: some View {
+        Section("快速预设") {
+            ForEach(BodyMeasurementPreset.allCases) { preset in
+                Button {
+                    viewModel.applyWeight(preset)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(preset.title)
+                            .font(.headline)
+                        Text(preset.subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+
+        Section("生成参数") {
+            DatePicker(
+                "最后一天",
+                selection: weightEndDateBinding,
+                displayedComponents: [.date]
+            )
+
+            DatePicker(
+                "记录时间",
+                selection: weightTimeBinding,
+                displayedComponents: [.hourAndMinute]
+            )
+
+            Stepper(value: weightDaysBinding, in: 1...365) {
+                LabeledContent("覆盖天数", value: "\(viewModel.weightRequest.days) 天")
+            }
+
+            Stepper(value: weightValueBinding, in: 30.0...200.0, step: 0.5) {
+                LabeledContent(
+                    "基准体重",
+                    value: "\(viewModel.weightRequest.baselineKilograms.formatted(.number.precision(.fractionLength(1)))) kg"
+                )
+            }
+
+            Text(viewModel.weightScheduleSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
+            Button {
+                Task {
+                    await viewModel.performPrimaryAction()
+                }
+            } label: {
+                actionLabel
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+
+            Button(role: .destructive) {
+                isShowingDeleteConfirmation = true
+            } label: {
+                Text(viewModel.clearButtonTitle)
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+        } footer: {
+            Text("每天写入 1 条 bodyMass sample（单位 kg），并标记为用户录入。删除入口只删除当前范围内由本 app 写入的体重记录。")
+        }
+    }
+
+    @ViewBuilder
     private var actionLabel: some View {
         if viewModel.isWorking {
             HStack {
@@ -796,6 +1002,62 @@ struct ContentView: View {
         Binding(
             get: { viewModel.menstrualRequest.periodLength },
             set: { viewModel.menstrualRequest.periodLength = $0 }
+        )
+    }
+
+    private var bodyTemperatureEndDateBinding: Binding<Date> {
+        Binding(
+            get: { viewModel.bodyTemperatureRequest.endDate },
+            set: { viewModel.bodyTemperatureRequest.endDate = $0 }
+        )
+    }
+
+    private var bodyTemperatureTimeBinding: Binding<Date> {
+        Binding(
+            get: { viewModel.bodyTemperatureRequest.sampleTime },
+            set: { viewModel.bodyTemperatureRequest.sampleTime = $0 }
+        )
+    }
+
+    private var bodyTemperatureDaysBinding: Binding<Int> {
+        Binding(
+            get: { viewModel.bodyTemperatureRequest.days },
+            set: { viewModel.bodyTemperatureRequest.days = $0 }
+        )
+    }
+
+    private var bodyTemperatureValueBinding: Binding<Double> {
+        Binding(
+            get: { viewModel.bodyTemperatureRequest.baselineDegreesCelsius },
+            set: { viewModel.bodyTemperatureRequest.baselineDegreesCelsius = $0 }
+        )
+    }
+
+    private var weightEndDateBinding: Binding<Date> {
+        Binding(
+            get: { viewModel.weightRequest.endDate },
+            set: { viewModel.weightRequest.endDate = $0 }
+        )
+    }
+
+    private var weightTimeBinding: Binding<Date> {
+        Binding(
+            get: { viewModel.weightRequest.sampleTime },
+            set: { viewModel.weightRequest.sampleTime = $0 }
+        )
+    }
+
+    private var weightDaysBinding: Binding<Int> {
+        Binding(
+            get: { viewModel.weightRequest.days },
+            set: { viewModel.weightRequest.days = $0 }
+        )
+    }
+
+    private var weightValueBinding: Binding<Double> {
+        Binding(
+            get: { viewModel.weightRequest.baselineKilograms },
+            set: { viewModel.weightRequest.baselineKilograms = $0 }
         )
     }
 }

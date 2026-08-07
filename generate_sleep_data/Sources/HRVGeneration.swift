@@ -22,6 +22,9 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
     case workout
     case steps
     case menstrual
+    case bodyTemperature
+    case wristTemperature
+    case weight
 
     var id: String { rawValue }
 
@@ -41,6 +44,12 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "步数"
         case .menstrual:
             return "经期"
+        case .bodyTemperature:
+            return "体温"
+        case .wristTemperature:
+            return "手腕温度（只读）"
+        case .weight:
+            return "体重"
         }
     }
 
@@ -60,7 +69,17 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "步数数据"
         case .menstrual:
             return "经期数据"
+        case .bodyTemperature:
+            return "体温数据"
+        case .wristTemperature:
+            return "手腕温度"
+        case .weight:
+            return "体重数据"
         }
+    }
+
+    var isWritable: Bool {
+        self != .wristTemperature
     }
 }
 

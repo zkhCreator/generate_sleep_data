@@ -2,9 +2,9 @@
 /// UI-facing state and actions for the one-screen Health data generator.
 ///
 /// Responsibilities:
-/// Hold editable parameters for each supported Health data mode, translate
-/// authorization and write results into user-facing text, and keep SwiftUI free
-/// from direct HealthKit calls.
+/// Hold editable parameters for each supported Health data mode, coordinate
+/// per-module and batch authorization/generation actions, translate write/delete
+/// results into user-facing text, and keep SwiftUI free from HealthKit calls.
 ///
 /// Inputs and Outputs:
 /// Inputs are form edits and async responses from `HealthDataWriting`. Outputs
@@ -24,6 +24,8 @@ final class SleepDataViewModel: ObservableObject {
     @Published var workoutRequest: WorkoutGenerationRequest
     @Published var stepRequest: StepGenerationRequest
     @Published var menstrualRequest: MenstrualGenerationRequest
+    @Published var bodyTemperatureRequest: BodyTemperatureGenerationRequest
+    @Published var weightRequest: WeightGenerationRequest
     @Published private(set) var authorizationState: HealthAuthorizationState
     @Published private(set) var isWorking = false
     @Published private(set) var statusMessage: String?
@@ -48,6 +50,8 @@ final class SleepDataViewModel: ObservableObject {
         self.workoutRequest = WorkoutGenerationRequest.default(calendar: calendar, now: now())
         self.stepRequest = StepGenerationRequest.default(calendar: calendar, now: now())
         self.menstrualRequest = MenstrualGenerationRequest.default(calendar: calendar, now: now())
+        self.bodyTemperatureRequest = BodyTemperatureGenerationRequest.default(calendar: calendar, now: now())
+        self.weightRequest = WeightGenerationRequest.default(calendar: calendar, now: now())
         self.authorizationState = healthStore.authorizationStatus(for: .sleep)
     }
 
@@ -65,6 +69,8 @@ final class SleepDataViewModel: ObservableObject {
             return "heart.text.square.fill"
         case .unavailable:
             return "iphone.slash"
+        case .readOnly:
+            return "eye.fill"
         }
     }
 
@@ -78,6 +84,8 @@ final class SleepDataViewModel: ObservableObject {
             return .blue
         case .unavailable:
             return .secondary
+        case .readOnly:
+            return .blue
         }
     }
 
@@ -91,6 +99,8 @@ final class SleepDataViewModel: ObservableObject {
             return "尚未请求 Health 权限"
         case .unavailable:
             return "当前环境无法使用 HealthKit"
+        case .readOnly:
+            return "HealthKit 只允许读取"
         }
     }
 
@@ -112,6 +122,12 @@ final class SleepDataViewModel: ObservableObject {
                 return "现在可以把生成的步数记录直接写入到 Apple Health。"
             case .menstrual:
                 return "现在可以把生成的经期记录直接写入到 Apple Health。"
+            case .bodyTemperature:
+                return "现在可以把生成的体温记录直接写入到 Apple Health。"
+            case .wristTemperature:
+                return "Apple 不允许第三方 app 写入手腕温度。"
+            case .weight:
+                return "现在可以把生成的体重记录直接写入到 Apple Health。"
             }
         case .sharingDenied:
             return "请到系统设置里的 Health 权限页重新打开写入权限。"
@@ -131,9 +147,17 @@ final class SleepDataViewModel: ObservableObject {
                 return "首次写入前会弹出系统授权框，只申请 stepCount 写入权限。"
             case .menstrual:
                 return "首次写入前会弹出系统授权框，只申请 menstrualFlow 写入权限。"
+            case .bodyTemperature:
+                return "首次写入前会弹出系统授权框，只申请 bodyTemperature 写入权限。"
+            case .wristTemperature:
+                return "手腕温度只支持读取授权，不能生成或写入。"
+            case .weight:
+                return "首次写入前会弹出系统授权框，只申请 bodyMass 写入权限。"
             }
         case .unavailable:
             return "HealthKit 不支持当前运行环境。请在已开启 Health 的 iPhone 真机上运行。"
+        case .readOnly:
+            return "Apple sleeping wrist temperature 是只读类型：可以请求读取权限，但第三方 app 不能写入、生成或删除此类样本。"
         }
     }
 
@@ -153,11 +177,17 @@ final class SleepDataViewModel: ObservableObject {
             return authorizationState.isAuthorized ? "写入步数记录到 Health" : "授权并写入步数记录到 Health"
         case .menstrual:
             return authorizationState.isAuthorized ? "写入经期记录到 Health" : "授权并写入经期记录到 Health"
+        case .bodyTemperature:
+            return authorizationState.isAuthorized ? "写入体温到 Health" : "授权并写入体温到 Health"
+        case .wristTemperature:
+            return "申请读取手腕温度权限"
+        case .weight:
+            return authorizationState.isAuthorized ? "写入体重到 Health" : "授权并写入体重到 Health"
         }
     }
 
     var clearButtonTitle: String {
-        "清除当前范围数据"
+        "删除本模块当前范围数据"
     }
 
     var showsSleepControls: Bool {
@@ -188,8 +218,20 @@ final class SleepDataViewModel: ObservableObject {
         selectedMode == .menstrual
     }
 
+    var showsBodyTemperatureControls: Bool {
+        selectedMode == .bodyTemperature
+    }
+
+    var showsWristTemperatureControls: Bool {
+        selectedMode == .wristTemperature
+    }
+
+    var showsWeightControls: Bool {
+        selectedMode == .weight
+    }
+
     var showsClearButton: Bool {
-        true
+        selectedMode.isWritable
     }
 
     var sleepDateTitle: String {
@@ -331,6 +373,26 @@ final class SleepDataViewModel: ObservableObject {
         return "将写入 \(cycleCount) 个周期、共 \(samples.count) 天经期记录。时间范围：\(rangeText)。"
     }
 
+    var bodyTemperatureScheduleSummary: String {
+        let samples = bodyTemperatureRequest.makeSamples(calendar: calendar)
+        guard let first = samples.first, let last = samples.last else {
+            return "请至少生成 1 天，且体温大于 0°C。"
+        }
+
+        let rangeText = "\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
+        return "将写入 \(samples.count) 条体温 sample（每天 1 条，围绕 \(format(bodyTemperatureRequest.baselineDegreesCelsius))°C 波动）。时间范围：\(rangeText)。"
+    }
+
+    var weightScheduleSummary: String {
+        let samples = weightRequest.makeSamples(calendar: calendar)
+        guard let first = samples.first, let last = samples.last else {
+            return "请至少生成 1 天，且体重大于 0 kg。"
+        }
+
+        let rangeText = "\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
+        return "将写入 \(samples.count) 条体重 sample（每天 1 条，围绕 \(format(weightRequest.baselineKilograms)) kg 波动）。时间范围：\(rangeText)。"
+    }
+
     var clearConfirmationMessage: String {
         switch selectedMode {
         case .hrv:
@@ -345,6 +407,12 @@ final class SleepDataViewModel: ObservableObject {
             return "会删除当前时间范围内、由本 app 写入的步数记录。不会影响其他来源的步数数据。\(stepRequestRangeText)"
         case .menstrual:
             return "会删除当前时间范围内、由本 app 写入的经期记录。不会影响其他来源的经期数据。\(menstrualRequestRangeText)"
+        case .bodyTemperature:
+            return "会删除当前时间范围内、由本 app 写入的体温记录。不会影响其他来源的体温数据。\(bodyTemperatureRequestRangeText)"
+        case .weight:
+            return "会删除当前时间范围内、由本 app 写入的体重记录。不会影响其他来源的体重数据。\(weightRequestRangeText)"
+        case .wristTemperature:
+            return "手腕温度是 HealthKit 只读类型，本 app 不会生成或删除这类数据。"
         default:
             return "会删除当前时间范围内、由本 app 写入的 sleepAnalysis 数据。不会影响其他来源的睡眠记录。\(sleepRequestRangeText)"
         }
@@ -369,6 +437,12 @@ final class SleepDataViewModel: ObservableObject {
         }
         if mode == .menstrual {
             menstrualRequest.endDate = calendar.startOfDay(for: now())
+        }
+        if mode == .bodyTemperature {
+            bodyTemperatureRequest.endDate = calendar.startOfDay(for: now())
+        }
+        if mode == .weight {
+            weightRequest.endDate = calendar.startOfDay(for: now())
         }
         authorizationState = healthStore.authorizationStatus(for: mode)
         statusMessage = nil
@@ -413,6 +487,16 @@ final class SleepDataViewModel: ObservableObject {
         statusMessage = nil
     }
 
+    func applyBodyTemperature(_ preset: BodyMeasurementPreset) {
+        preset.apply(to: &bodyTemperatureRequest, calendar: calendar, now: now())
+        statusMessage = nil
+    }
+
+    func applyWeight(_ preset: BodyMeasurementPreset) {
+        preset.apply(to: &weightRequest, calendar: calendar, now: now())
+        statusMessage = nil
+    }
+
     func requestHealthAccess() async {
         guard !isWorking else {
             return
@@ -423,11 +507,99 @@ final class SleepDataViewModel: ObservableObject {
 
         do {
             authorizationState = try await healthStore.requestAuthorization(for: selectedMode)
-            statusMessage = authorizationState.isAuthorized ? "Health 写入权限已就绪。" : "Health 写入权限仍未开启。"
+            if selectedMode == .wristTemperature {
+                statusMessage = "已请求手腕温度读取权限。出于隐私保护，HealthKit 不会向 app 返回用户是否同意读取；该类型仍不能写入。"
+            } else {
+                statusMessage = authorizationState.isAuthorized ? "Health 写入权限已就绪。" : "Health 写入权限仍未开启。"
+            }
         } catch {
             authorizationState = healthStore.authorizationStatus(for: selectedMode)
             statusMessage = error.localizedDescription
         }
+    }
+
+    func requestAllHealthAccess() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            try await healthStore.requestAuthorizationForAll()
+            authorizationState = healthStore.authorizationStatus(for: selectedMode)
+            statusMessage = "已一次性请求全部可写模块权限，并请求手腕温度读取权限。最终授权项以系统 Health 授权页中的选择为准。"
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: selectedMode)
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func generateAllData() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = "正在请求权限并生成全部可写模块…"
+        defer { isWorking = false }
+
+        do {
+            try await healthStore.requestAuthorizationForAll()
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: selectedMode)
+            statusMessage = "批量授权失败，尚未开始生成：\(error.localizedDescription)"
+            return
+        }
+
+        var outcomes: [BatchGenerationOutcome] = []
+        outcomes.append(await runBatchItem(title: "睡眠") {
+            let result = try await self.healthStore.writeSleepData(for: self.request)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "HRV") {
+            let result = try await self.healthStore.writeHRVData(for: self.currentHRVRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "静息心率") {
+            let result = try await self.healthStore.writeRestingHeartRateData(for: self.restingHeartRateRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "BMR") {
+            let result = try await self.healthStore.writeBMRData(for: self.bmrRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "锻炼") {
+            let result = try await self.healthStore.writeWorkoutData(for: self.workoutRequest)
+            return "\(result.workoutCount) 次"
+        })
+        outcomes.append(await runBatchItem(title: "步数") {
+            let result = try await self.healthStore.writeStepData(for: self.stepRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "经期") {
+            let result = try await self.healthStore.writeMenstrualData(for: self.menstrualRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "体温") {
+            let result = try await self.healthStore.writeBodyTemperatureData(for: self.bodyTemperatureRequest)
+            return "\(result.sampleCount) 条"
+        })
+        outcomes.append(await runBatchItem(title: "体重") {
+            let result = try await self.healthStore.writeWeightData(for: self.weightRequest)
+            return "\(result.sampleCount) 条"
+        })
+
+        authorizationState = healthStore.authorizationStatus(for: selectedMode)
+        let successes = outcomes.filter(\.isSuccess).map(\.message)
+        let failures = outcomes.filter { !$0.isSuccess }.map(\.message)
+        var message = "一键生成完成。成功 \(successes.count)/\(outcomes.count) 个可写模块：\(successes.joined(separator: "；"))。手腕温度因 HealthKit 只读已跳过。"
+        if !failures.isEmpty {
+            message += " 失败：\(failures.joined(separator: "；"))。"
+        }
+        statusMessage = message
     }
 
     func performPrimaryAction() async {
@@ -446,6 +618,12 @@ final class SleepDataViewModel: ObservableObject {
             await generateStepData()
         case .menstrual:
             await generateMenstrualData()
+        case .bodyTemperature:
+            await generateBodyTemperatureData()
+        case .wristTemperature:
+            await requestHealthAccess()
+        case .weight:
+            await generateWeightData()
         }
     }
 
@@ -463,6 +641,12 @@ final class SleepDataViewModel: ObservableObject {
             await deleteStepData()
         case .menstrual:
             await deleteMenstrualData()
+        case .bodyTemperature:
+            await deleteBodyTemperatureData()
+        case .weight:
+            await deleteWeightData()
+        case .wristTemperature:
+            return
         default:
             await deleteSleepData()
         }
@@ -766,6 +950,96 @@ final class SleepDataViewModel: ObservableObject {
         }
     }
 
+    func generateBodyTemperatureData() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            try await ensureAuthorization(for: .bodyTemperature)
+
+            let result = try await healthStore.writeBodyTemperatureData(for: bodyTemperatureRequest)
+            let rangeText = "\(Self.dateFormatter.string(from: result.firstDate)) 到 \(Self.dateFormatter.string(from: result.lastDate))"
+            statusMessage = "已写入 \(result.sampleCount) 条体温 sample（基准 \(format(result.baselineDegreesCelsius))°C）。时间范围：\(rangeText)。批次 ID：\(result.batchID.prefix(8))。"
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: .bodyTemperature)
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func deleteBodyTemperatureData() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            try await ensureAuthorization(for: .bodyTemperature)
+
+            let result = try await healthStore.deleteGeneratedBodyTemperatureData(for: bodyTemperatureRequest)
+            if result.deletedSampleCount == 0 {
+                statusMessage = "当前范围内没有找到由本 app 写入的体温记录。\(bodyTemperatureRequestRangeText)。"
+            } else {
+                statusMessage = "已删除 \(result.deletedSampleCount) 条体温 sample。\(bodyTemperatureRequestRangeText)。"
+            }
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: .bodyTemperature)
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func generateWeightData() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            try await ensureAuthorization(for: .weight)
+
+            let result = try await healthStore.writeWeightData(for: weightRequest)
+            let rangeText = "\(Self.dateFormatter.string(from: result.firstDate)) 到 \(Self.dateFormatter.string(from: result.lastDate))"
+            statusMessage = "已写入 \(result.sampleCount) 条体重 sample（基准 \(format(result.baselineKilograms)) kg）。时间范围：\(rangeText)。批次 ID：\(result.batchID.prefix(8))。"
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: .weight)
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func deleteWeightData() async {
+        guard !isWorking else {
+            return
+        }
+
+        isWorking = true
+        statusMessage = nil
+        defer { isWorking = false }
+
+        do {
+            try await ensureAuthorization(for: .weight)
+
+            let result = try await healthStore.deleteGeneratedWeightData(for: weightRequest)
+            if result.deletedSampleCount == 0 {
+                statusMessage = "当前范围内没有找到由本 app 写入的体重记录。\(weightRequestRangeText)。"
+            } else {
+                statusMessage = "已删除 \(result.deletedSampleCount) 条体重 sample。\(weightRequestRangeText)。"
+            }
+        } catch {
+            authorizationState = healthStore.authorizationStatus(for: .weight)
+            statusMessage = error.localizedDescription
+        }
+    }
+
     func deleteSleepData() async {
         guard !isWorking else {
             return
@@ -787,6 +1061,18 @@ final class SleepDataViewModel: ObservableObject {
         } catch {
             authorizationState = healthStore.authorizationStatus(for: .sleep)
             statusMessage = error.localizedDescription
+        }
+    }
+
+    private func runBatchItem(
+        title: String,
+        operation: () async throws -> String
+    ) async -> BatchGenerationOutcome {
+        do {
+            let detail = try await operation()
+            return BatchGenerationOutcome(isSuccess: true, message: "\(title) \(detail)")
+        } catch {
+            return BatchGenerationOutcome(isSuccess: false, message: "\(title)（\(error.localizedDescription)）")
         }
     }
 
@@ -870,6 +1156,24 @@ final class SleepDataViewModel: ObservableObject {
         return "时间范围：\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
     }
 
+    private var bodyTemperatureRequestRangeText: String {
+        let samples = bodyTemperatureRequest.makeSamples(calendar: calendar)
+        guard let first = samples.first, let last = samples.last else {
+            return "时间范围：未知"
+        }
+
+        return "时间范围：\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
+    }
+
+    private var weightRequestRangeText: String {
+        let samples = weightRequest.makeSamples(calendar: calendar)
+        guard let first = samples.first, let last = samples.last else {
+            return "时间范围：未知"
+        }
+
+        return "时间范围：\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
+    }
+
     private static let dateTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -902,4 +1206,13 @@ final class SleepDataViewModel: ObservableObject {
 
         return "\(hours) 小时 \(remainingMinutes) 分钟"
     }
+
+    private func format(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(1)))
+    }
+}
+
+private struct BatchGenerationOutcome {
+    let isSuccess: Bool
+    let message: String
 }

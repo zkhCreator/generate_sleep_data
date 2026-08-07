@@ -2,23 +2,27 @@
 /// HealthKit adapter that writes synthetic samples into Apple Health.
 ///
 /// Responsibilities:
-/// Request the minimum write authorization needed by the current mode, persist
-/// the generated samples, print outgoing payloads for debugging, and delete
-/// previously generated samples inside a requested time range.
+/// Request per-mode or batched Health authorization, persist writable generated
+/// samples, expose the read-only wrist-temperature permission boundary, print
+/// outgoing payloads for debugging, and delete generated samples by module and
+/// requested time range.
 ///
 /// Inputs and Outputs:
-/// Input is a mode-specific generation request. Output is a typed write/delete
-/// result describing the affected sample count, or an error when HealthKit is
-/// unavailable or unauthorized.
+/// Input is a mode-specific generation request or authorization action. Output
+/// is a typed write/delete result describing the affected sample count, or an
+/// error when HealthKit is unavailable or unauthorized.
 ///
 /// Non-Goals:
-/// This file does not own UI state, generation rules, or read back history.
+/// This file does not own UI state, generation rules, or read back history. It
+/// never attempts to write sleeping wrist temperature because Apple makes that
+/// HealthKit type read-only.
 import Foundation
 import HealthKit
 
 protocol HealthDataWriting: AnyObject {
     func authorizationStatus(for mode: HealthDataMode) -> HealthAuthorizationState
     func requestAuthorization(for mode: HealthDataMode) async throws -> HealthAuthorizationState
+    func requestAuthorizationForAll() async throws
     func writeSleepData(for request: SleepGenerationRequest) async throws -> SleepWriteResult
     func writeHRVData(for request: HRVWriteRequest) async throws -> HRVWriteResult
     func writeRestingHeartRateData(for request: RestingHeartRateGenerationRequest) async throws -> RestingHeartRateWriteResult
@@ -26,6 +30,8 @@ protocol HealthDataWriting: AnyObject {
     func writeWorkoutData(for request: WorkoutGenerationRequest) async throws -> WorkoutWriteResult
     func writeStepData(for request: StepGenerationRequest) async throws -> StepWriteResult
     func writeMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualWriteResult
+    func writeBodyTemperatureData(for request: BodyTemperatureGenerationRequest) async throws -> BodyTemperatureWriteResult
+    func writeWeightData(for request: WeightGenerationRequest) async throws -> WeightWriteResult
     func deleteGeneratedSleepData(for request: SleepGenerationRequest) async throws -> SleepDeleteResult
     func deleteGeneratedHRVData(for request: HRVWriteRequest) async throws -> HRVDeleteResult
     func deleteGeneratedRestingHeartRateData(for request: RestingHeartRateGenerationRequest) async throws -> RestingHeartRateDeleteResult
@@ -33,6 +39,8 @@ protocol HealthDataWriting: AnyObject {
     func deleteGeneratedWorkoutData(for request: WorkoutGenerationRequest) async throws -> WorkoutDeleteResult
     func deleteGeneratedStepData(for request: StepGenerationRequest) async throws -> StepDeleteResult
     func deleteGeneratedMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualDeleteResult
+    func deleteGeneratedBodyTemperatureData(for request: BodyTemperatureGenerationRequest) async throws -> BodyTemperatureDeleteResult
+    func deleteGeneratedWeightData(for request: WeightGenerationRequest) async throws -> WeightDeleteResult
 }
 
 enum HealthAuthorizationState: Equatable {
@@ -40,6 +48,7 @@ enum HealthAuthorizationState: Equatable {
     case notDetermined
     case sharingDenied
     case sharingAuthorized
+    case readOnly
 
     var isAuthorized: Bool {
         self == .sharingAuthorized
@@ -130,6 +139,30 @@ struct MenstrualDeleteResult: Equatable {
     let deletedSampleCount: Int
 }
 
+struct BodyTemperatureWriteResult: Equatable {
+    let batchID: String
+    let sampleCount: Int
+    let baselineDegreesCelsius: Double
+    let firstDate: Date
+    let lastDate: Date
+}
+
+struct BodyTemperatureDeleteResult: Equatable {
+    let deletedSampleCount: Int
+}
+
+struct WeightWriteResult: Equatable {
+    let batchID: String
+    let sampleCount: Int
+    let baselineKilograms: Double
+    let firstDate: Date
+    let lastDate: Date
+}
+
+struct WeightDeleteResult: Equatable {
+    let deletedSampleCount: Int
+}
+
 enum HealthStoreError: LocalizedError {
     case healthDataUnavailable
     case sleepTypeUnavailable
@@ -139,6 +172,9 @@ enum HealthStoreError: LocalizedError {
     case workoutTypeUnavailable
     case stepTypeUnavailable
     case menstrualTypeUnavailable
+    case bodyTemperatureTypeUnavailable
+    case wristTemperatureTypeUnavailable
+    case weightTypeUnavailable
     case authorizationRequired
     case emptySleepRequest
     case emptyHRVRequest
@@ -147,6 +183,8 @@ enum HealthStoreError: LocalizedError {
     case emptyWorkoutRequest
     case emptyStepRequest
     case emptyMenstrualRequest
+    case emptyBodyTemperatureRequest
+    case emptyWeightRequest
 
     var errorDescription: String? {
         switch self {
@@ -166,6 +204,12 @@ enum HealthStoreError: LocalizedError {
             return "当前系统无法创建 stepCount 类型。"
         case .menstrualTypeUnavailable:
             return "当前系统无法创建 menstrualFlow 类型。"
+        case .bodyTemperatureTypeUnavailable:
+            return "当前系统无法创建 bodyTemperature 类型。"
+        case .wristTemperatureTypeUnavailable:
+            return "当前系统无法创建 appleSleepingWristTemperature 类型。"
+        case .weightTypeUnavailable:
+            return "当前系统无法创建 bodyMass 类型。"
         case .authorizationRequired:
             return "没有拿到 Health 写入权限。"
         case .emptySleepRequest:
@@ -182,6 +226,10 @@ enum HealthStoreError: LocalizedError {
             return "没有可写入的步数数据。请检查天数和日均步数。"
         case .emptyMenstrualRequest:
             return "没有可写入的经期数据。请检查天数、周期长度和经期长度。"
+        case .emptyBodyTemperatureRequest:
+            return "没有可写入的体温数据。请检查天数和体温设置。"
+        case .emptyWeightRequest:
+            return "没有可写入的体重数据。请检查天数和体重设置。"
         }
     }
 }
@@ -205,6 +253,13 @@ final class HealthKitStore: HealthDataWriting {
             return .unavailable
         }
 
+        // HealthKit deliberately does not disclose read authorization status.
+        // Wrist temperature is also not shareable, so represent its API
+        // capability instead of pretending a writable authorization exists.
+        if mode == .wristTemperature {
+            return .readOnly
+        }
+
         switch healthStore.authorizationStatus(for: sampleType) {
         case .notDetermined:
             return .notDetermined
@@ -222,10 +277,38 @@ final class HealthKitStore: HealthDataWriting {
             throw HealthStoreError.healthDataUnavailable
         }
 
-        let shareTypes = try shareTypes(for: mode)
+        if mode == .wristTemperature {
+            let wristTemperatureType = try requireWristTemperatureType()
+            try await requestAuthorization(toShare: [], read: [wristTemperatureType])
+            return .readOnly
+        }
+
+        try await requestAuthorization(toShare: try shareTypes(for: mode), read: [])
+
+        return authorizationStatus(for: mode)
+    }
+
+    func requestAuthorizationForAll() async throws {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        var writableTypes = Set<HKSampleType>()
+        for mode in HealthDataMode.allCases where mode.isWritable {
+            writableTypes.formUnion(try shareTypes(for: mode))
+        }
+
+        let wristTemperatureType = try requireWristTemperatureType()
+        try await requestAuthorization(toShare: writableTypes, read: [wristTemperatureType])
+    }
+
+    private func requestAuthorization(
+        toShare shareTypes: Set<HKSampleType>,
+        read readTypes: Set<HKObjectType>
+    ) async throws {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            healthStore.requestAuthorization(toShare: shareTypes, read: nil) { success, error in
+            healthStore.requestAuthorization(toShare: shareTypes, read: readTypes) { success, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
@@ -239,8 +322,6 @@ final class HealthKitStore: HealthDataWriting {
                 continuation.resume(throwing: HealthStoreError.authorizationRequired)
             }
         }
-
-        return authorizationStatus(for: mode)
     }
 
     func writeSleepData(for request: SleepGenerationRequest) async throws -> SleepWriteResult {
@@ -520,6 +601,101 @@ final class HealthKitStore: HealthDataWriting {
         )
     }
 
+    func writeBodyTemperatureData(
+        for request: BodyTemperatureGenerationRequest
+    ) async throws -> BodyTemperatureWriteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .bodyTemperature).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let temperatureType = try requireBodyTemperatureType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyBodyTemperatureRequest
+        }
+
+        let batchID = UUID().uuidString
+        let samples = daySamples.map { daySample in
+            HKQuantitySample(
+                type: temperatureType,
+                quantity: HKQuantity(unit: .degreeCelsius(), doubleValue: daySample.degreesCelsius),
+                start: daySample.date,
+                end: daySample.date,
+                metadata: [
+                    HKMetadataKeyWasUserEntered: true,
+                    HKMetadataKeyBodyTemperatureSensorLocation: HKBodyTemperatureSensorLocation.body.rawValue,
+                    Self.batchIDKey: batchID,
+                    Self.sampleKindKey: "bodyTemperature",
+                ]
+            )
+        }
+
+        logBodyTemperatureWrite(batchID: batchID, request: request, sampleCount: samples.count)
+        for chunk in stride(from: 0, to: samples.count, by: 1000) {
+            let upperBound = min(chunk + 1000, samples.count)
+            try await save(Array(samples[chunk..<upperBound]))
+        }
+        print("[HealthWrite][BodyTemperature] save succeeded. batchID=\(batchID) sampleCount=\(samples.count)")
+
+        return BodyTemperatureWriteResult(
+            batchID: batchID,
+            sampleCount: samples.count,
+            baselineDegreesCelsius: request.baselineDegreesCelsius,
+            firstDate: firstSample.date,
+            lastDate: lastSample.date
+        )
+    }
+
+    func writeWeightData(for request: WeightGenerationRequest) async throws -> WeightWriteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .weight).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let weightType = try requireWeightType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyWeightRequest
+        }
+
+        let batchID = UUID().uuidString
+        let samples = daySamples.map { daySample in
+            HKQuantitySample(
+                type: weightType,
+                quantity: HKQuantity(unit: .gramUnit(with: .kilo), doubleValue: daySample.kilograms),
+                start: daySample.date,
+                end: daySample.date,
+                metadata: [
+                    HKMetadataKeyWasUserEntered: true,
+                    Self.batchIDKey: batchID,
+                    Self.sampleKindKey: "bodyMass",
+                ]
+            )
+        }
+
+        logWeightWrite(batchID: batchID, request: request, sampleCount: samples.count)
+        for chunk in stride(from: 0, to: samples.count, by: 1000) {
+            let upperBound = min(chunk + 1000, samples.count)
+            try await save(Array(samples[chunk..<upperBound]))
+        }
+        print("[HealthWrite][Weight] save succeeded. batchID=\(batchID) sampleCount=\(samples.count)")
+
+        return WeightWriteResult(
+            batchID: batchID,
+            sampleCount: samples.count,
+            baselineKilograms: request.baselineKilograms,
+            firstDate: firstSample.date,
+            lastDate: lastSample.date
+        )
+    }
+
     func deleteGeneratedSleepData(for request: SleepGenerationRequest) async throws -> SleepDeleteResult {
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthStoreError.healthDataUnavailable
@@ -713,6 +889,64 @@ final class HealthKitStore: HealthDataWriting {
         return MenstrualDeleteResult(deletedSampleCount: deletedSampleCount)
     }
 
+    func deleteGeneratedBodyTemperatureData(
+        for request: BodyTemperatureGenerationRequest
+    ) async throws -> BodyTemperatureDeleteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .bodyTemperature).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let temperatureType = try requireBodyTemperatureType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyBodyTemperatureRequest
+        }
+
+        let datePredicate = HKQuery.predicateForSamples(
+            withStart: firstSample.date,
+            end: lastSample.date.addingTimeInterval(60),
+            options: .strictStartDate
+        )
+        let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: Self.batchIDKey)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, metadataPredicate])
+        let deletedSampleCount = try await deleteObjects(of: temperatureType, predicate: predicate)
+
+        return BodyTemperatureDeleteResult(deletedSampleCount: deletedSampleCount)
+    }
+
+    func deleteGeneratedWeightData(
+        for request: WeightGenerationRequest
+    ) async throws -> WeightDeleteResult {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+
+        guard authorizationStatus(for: .weight).isAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+
+        let weightType = try requireWeightType()
+        let daySamples = request.makeSamples()
+        guard let firstSample = daySamples.first, let lastSample = daySamples.last else {
+            throw HealthStoreError.emptyWeightRequest
+        }
+
+        let datePredicate = HKQuery.predicateForSamples(
+            withStart: firstSample.date,
+            end: lastSample.date.addingTimeInterval(60),
+            options: .strictStartDate
+        )
+        let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: Self.batchIDKey)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, metadataPredicate])
+        let deletedSampleCount = try await deleteObjects(of: weightType, predicate: predicate)
+
+        return WeightDeleteResult(deletedSampleCount: deletedSampleCount)
+    }
+
     private func saveWorkout(session: WorkoutSession, batchID: String, index: Int) async throws {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = activityType(for: session.kind)
@@ -823,6 +1057,12 @@ final class HealthKitStore: HealthDataWriting {
             return HKObjectType.quantityType(forIdentifier: .stepCount)
         case .menstrual:
             return HKObjectType.categoryType(forIdentifier: .menstrualFlow)
+        case .bodyTemperature:
+            return HKObjectType.quantityType(forIdentifier: .bodyTemperature)
+        case .wristTemperature:
+            return HKObjectType.quantityType(forIdentifier: .appleSleepingWristTemperature)
+        case .weight:
+            return HKObjectType.quantityType(forIdentifier: .bodyMass)
         }
     }
 
@@ -843,6 +1083,12 @@ final class HealthKitStore: HealthDataWriting {
                 throw HealthStoreError.stepTypeUnavailable
             case .menstrual:
                 throw HealthStoreError.menstrualTypeUnavailable
+            case .bodyTemperature:
+                throw HealthStoreError.bodyTemperatureTypeUnavailable
+            case .wristTemperature:
+                throw HealthStoreError.wristTemperatureTypeUnavailable
+            case .weight:
+                throw HealthStoreError.weightTypeUnavailable
             }
         }
 
@@ -851,7 +1097,7 @@ final class HealthKitStore: HealthDataWriting {
 
     private func shareTypes(for mode: HealthDataMode) throws -> Set<HKSampleType> {
         switch mode {
-        case .sleep, .hrv, .restingHeartRate, .bmr, .steps, .menstrual:
+        case .sleep, .hrv, .restingHeartRate, .bmr, .steps, .menstrual, .bodyTemperature, .weight:
             return [try requireSampleType(for: mode)]
         case .workout:
             var types: Set<HKSampleType> = [HKObjectType.workoutType()]
@@ -867,6 +1113,8 @@ final class HealthKitStore: HealthDataWriting {
                 }
             }
             return types
+        case .wristTemperature:
+            return []
         }
     }
 
@@ -916,6 +1164,30 @@ final class HealthKitStore: HealthDataWriting {
         }
 
         return menstrualType
+    }
+
+    private func requireBodyTemperatureType() throws -> HKQuantityType {
+        guard let temperatureType = HKObjectType.quantityType(forIdentifier: .bodyTemperature) else {
+            throw HealthStoreError.bodyTemperatureTypeUnavailable
+        }
+
+        return temperatureType
+    }
+
+    private func requireWristTemperatureType() throws -> HKQuantityType {
+        guard let temperatureType = HKObjectType.quantityType(forIdentifier: .appleSleepingWristTemperature) else {
+            throw HealthStoreError.wristTemperatureTypeUnavailable
+        }
+
+        return temperatureType
+    }
+
+    private func requireWeightType() throws -> HKQuantityType {
+        guard let weightType = HKObjectType.quantityType(forIdentifier: .bodyMass) else {
+            throw HealthStoreError.weightTypeUnavailable
+        }
+
+        return weightType
     }
 
     private func makeMenstrualSamples(
@@ -1196,6 +1468,42 @@ final class HealthKitStore: HealthDataWriting {
             cycleLength=\(request.cycleLength)
             periodLength=\(request.periodLength)
             cycleCount=\(cycleCount)
+            sampleCount=\(sampleCount)
+            """
+        )
+    }
+
+    private func logBodyTemperatureWrite(
+        batchID: String,
+        request: BodyTemperatureGenerationRequest,
+        sampleCount: Int
+    ) {
+        print(
+            """
+            [HealthWrite][BodyTemperature] preparing save.
+            batchID=\(batchID)
+            endDate=\(Self.consoleDateFormatter.string(from: request.endDate))
+            sampleTime=\(Self.consoleTimeFormatter.string(from: request.sampleTime))
+            days=\(request.days)
+            baselineDegreesCelsius=\(request.baselineDegreesCelsius)
+            sampleCount=\(sampleCount)
+            """
+        )
+    }
+
+    private func logWeightWrite(
+        batchID: String,
+        request: WeightGenerationRequest,
+        sampleCount: Int
+    ) {
+        print(
+            """
+            [HealthWrite][Weight] preparing save.
+            batchID=\(batchID)
+            endDate=\(Self.consoleDateFormatter.string(from: request.endDate))
+            sampleTime=\(Self.consoleTimeFormatter.string(from: request.sampleTime))
+            days=\(request.days)
+            baselineKilograms=\(request.baselineKilograms)
             sampleCount=\(sampleCount)
             """
         )

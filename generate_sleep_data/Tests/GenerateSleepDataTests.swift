@@ -386,6 +386,50 @@ final class GenerateSleepDataTests: XCTestCase {
         XCTAssertTrue(request.makeSamples(calendar: calendar).isEmpty)
     }
 
+    func test_bodyTemperatureMakeSamples_buildsOrderedDailyCelsiusReadings() throws {
+        let request = BodyTemperatureGenerationRequest(
+            endDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),
+            sampleTime: makeDate(year: 1999, month: 1, day: 1, hour: 7, minute: 15),
+            days: 30,
+            baselineDegreesCelsius: 36.6
+        )
+
+        let samples = request.makeSamples(calendar: calendar)
+
+        XCTAssertEqual(samples.count, 30)
+        XCTAssertEqual(try XCTUnwrap(samples.first).date, makeDate(year: 2026, month: 3, day: 13, hour: 7, minute: 15))
+        XCTAssertEqual(try XCTUnwrap(samples.last).date, makeDate(year: 2026, month: 4, day: 11, hour: 7, minute: 15))
+        XCTAssertTrue(samples.allSatisfy { (34...42).contains($0.degreesCelsius) })
+        XCTAssertGreaterThan(Set(samples.map(\.degreesCelsius)).count, 1)
+    }
+
+    func test_weightMakeSamples_buildsOrderedDailyKilogramReadings() throws {
+        let request = WeightGenerationRequest(
+            endDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),
+            sampleTime: makeDate(year: 1999, month: 1, day: 1, hour: 8, minute: 30),
+            days: 30,
+            baselineKilograms: 65
+        )
+
+        let samples = request.makeSamples(calendar: calendar)
+
+        XCTAssertEqual(samples.count, 30)
+        XCTAssertEqual(try XCTUnwrap(samples.first).date, makeDate(year: 2026, month: 3, day: 13, hour: 8, minute: 30))
+        XCTAssertEqual(try XCTUnwrap(samples.last).date, makeDate(year: 2026, month: 4, day: 11, hour: 8, minute: 30))
+        XCTAssertTrue(samples.allSatisfy { $0.kilograms > 0 })
+        XCTAssertGreaterThan(Set(samples.map(\.kilograms)).count, 1)
+    }
+
+    func test_bodyMeasurementInvalidRequestsProduceNoSamples() {
+        var temperature = BodyTemperatureGenerationRequest.default(calendar: calendar)
+        temperature.days = 0
+        XCTAssertTrue(temperature.makeSamples(calendar: calendar).isEmpty)
+
+        var weight = WeightGenerationRequest.default(calendar: calendar)
+        weight.baselineKilograms = 0
+        XCTAssertTrue(weight.makeSamples(calendar: calendar).isEmpty)
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
