@@ -2,14 +2,19 @@
 /// Pure date-generation rules for a batch of synthetic workout sessions.
 ///
 /// Responsibilities:
-/// Turn a compact batch request (how many days back, how many workouts per week)
+/// Turn a compact batch request (days back, active days per week, workouts per day)
 /// into concrete dated workout sessions with duration, energy, and optional
 /// distance, so the HealthKit layer can stay focused on persistence.
 ///
 /// Inputs and Outputs:
-/// Inputs are the end date, the number of days to cover, and the weekly workout
-/// frequency. Output is an ordered array of `WorkoutSession` values whose
+/// Inputs are the end date, the number of days to cover, the weekly active-day
+/// frequency, and 1–5 workouts per active day. Output is an ordered array of
+/// `WorkoutSession` values whose
 /// intervals never overlap on the same day.
+///
+/// Key Design Decisions:
+/// One workout per day preserves the original type-specific start hour. Multiple
+/// workouts use evenly spaced daytime slots, with separate types and variation.
 ///
 /// Non-Goals:
 /// This file does not request permissions, import HealthKit, or render UI. The
@@ -164,12 +169,16 @@ struct WorkoutSession: Equatable {
 }
 
 struct WorkoutGenerationRequest: Equatable {
+    static let workoutsPerDayRange = 1...5
+
     var endDate: Date
     var days: Int
+    /// Number of active days each week; each active day gets `workoutsPerDay` sessions.
     var workoutsPerWeek: Int
+    var workoutsPerDay: Int = 1
 
     func makeSessions(calendar: Calendar = .current) -> [WorkoutSession] {
-        guard days > 0 else {
+        guard days > 0, Self.workoutsPerDayRange.contains(workoutsPerDay) else {
             return []
         }
 
@@ -192,32 +201,39 @@ struct WorkoutGenerationRequest: Equatable {
                 continue
             }
 
-            let kind = WorkoutKind.allCases[offset % WorkoutKind.allCases.count]
+            for sessionIndex in 0..<workoutsPerDay {
+                let kind = WorkoutKind.allCases[(offset + sessionIndex) % WorkoutKind.allCases.count]
 
-            // Vary each session's length and start minute per day so repeated
-            // workouts of the same kind differ from one another.
-            let seed = MockVariation.daySeed(for: day, calendar: calendar)
-            let durationJitter = Int((MockVariation.signedNoise(seed &* 7 &+ 1) * 12).rounded())
-            let durationMinutes = max(10, kind.baseDurationMinutes + durationJitter)
-            let startMinute = Int(MockVariation.unitNoise(seed &* 7 &+ 2) * 60)
+                // Preserve the original daily seed for the first session and vary
+                // additional sessions independently.
+                let seed = MockVariation.daySeed(for: day, calendar: calendar) &+ (sessionIndex &* 31)
+                let durationJitter = Int((MockVariation.signedNoise(seed &* 7 &+ 1) * 12).rounded())
+                let durationMinutes = max(10, kind.baseDurationMinutes + durationJitter)
+                let startMinute = Int(MockVariation.unitNoise(seed &* 7 &+ 2) * 60)
 
-            let start = calendar.combine(date: day, hour: kind.startHour, minute: startMinute)
-            let end = calendar.date(byAdding: .minute, value: durationMinutes, to: start) ?? start
+                // Slots span 06:00–20:00. At five sessions they are at least three
+                // hours apart, leaving room for the longest workout plus jitter.
+                let startHour = workoutsPerDay == 1
+                    ? kind.startHour
+                    : 6 + 14 * sessionIndex / (workoutsPerDay - 1)
+                let start = calendar.combine(date: day, hour: startHour, minute: startMinute)
+                let end = calendar.date(byAdding: .minute, value: durationMinutes, to: start) ?? start
 
-            let kilocalories = (Double(durationMinutes) * kind.kilocaloriesPerMinute).rounded()
-            let distanceMeters = kind.distanceKind == nil
-                ? nil
-                : (Double(durationMinutes) * kind.metersPerMinute).rounded()
+                let kilocalories = (Double(durationMinutes) * kind.kilocaloriesPerMinute).rounded()
+                let distanceMeters = kind.distanceKind == nil
+                    ? nil
+                    : (Double(durationMinutes) * kind.metersPerMinute).rounded()
 
-            sessions.append(
-                WorkoutSession(
-                    kind: kind,
-                    start: start,
-                    end: end,
-                    kilocalories: kilocalories,
-                    distanceMeters: distanceMeters
+                sessions.append(
+                    WorkoutSession(
+                        kind: kind,
+                        start: start,
+                        end: end,
+                        kilocalories: kilocalories,
+                        distanceMeters: distanceMeters
+                    )
                 )
-            )
+            }
         }
 
         return sessions.sorted { $0.start < $1.start }
@@ -261,11 +277,11 @@ enum WorkoutPreset: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .lastWeek:
-            return "最近 7 天，每周 4 次锻炼，自动轮换跑步 / 骑行 / 力量等类型"
+            return "最近 7 天，每周锻炼 4 天，每天次数沿用当前设置，自动轮换锻炼类型"
         case .lastMonth:
-            return "最近 30 天，每周 4 次锻炼，适合补一个月的运动记录"
+            return "最近 30 天，每周锻炼 4 天，每天次数沿用当前设置，补齐一个月的运动记录"
         case .lastYear:
-            return "最近 365 天，每周 4 次锻炼，一次性补满整年的运动记录"
+            return "最近 365 天，每周锻炼 4 天，每天次数沿用当前设置，补齐整年的运动记录"
         }
     }
 

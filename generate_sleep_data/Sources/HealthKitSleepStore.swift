@@ -1429,6 +1429,7 @@ final class HealthKitStore: HealthDataWriting {
             endDate=\(Self.consoleDateFormatter.string(from: request.endDate))
             days=\(request.days)
             workoutsPerWeek=\(request.workoutsPerWeek)
+            workoutsPerDay=\(request.workoutsPerDay)
             workoutCount=\(sessions.count)
             """
         )

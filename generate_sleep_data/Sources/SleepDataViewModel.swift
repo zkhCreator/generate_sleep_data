@@ -325,12 +325,12 @@ final class SleepDataViewModel: ObservableObject {
     var workoutScheduleSummary: String {
         let sessions = workoutRequest.makeSessions(calendar: calendar)
         guard let first = sessions.first, let last = sessions.last else {
-            return "请至少生成 1 天，且每周锻炼次数大于 0。"
+            return "当前范围没有锻炼记录，请增加覆盖天数，并设置每周锻炼 1–7 天、每天 1–5 次。"
         }
 
         let totalKilocalories = Int(sessions.reduce(0) { $0 + $1.kilocalories }.rounded())
         let rangeText = "\(Self.dateFormatter.string(from: first.start)) 到 \(Self.dateFormatter.string(from: last.end))"
-        return "将写入 \(sessions.count) 次锻炼，总计约 \(totalKilocalories) 千卡。时间范围：\(rangeText)。"
+        return "每周锻炼 \(workoutRequest.workoutsPerWeek) 天，每个锻炼日 \(workoutRequest.workoutsPerDay) 次。将写入 \(sessions.count) 次锻炼，总计约 \(totalKilocalories) 千卡。时间范围：\(rangeText)。"
     }
 
     var workoutBreakdown: String {

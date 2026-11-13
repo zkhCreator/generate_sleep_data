@@ -2,7 +2,7 @@
 // Tuist project definition for the Health data generator app.
 //
 // Responsibilities:
-// Declare the iOS app target, wire the HealthKit entitlement, and provide the
+// Declare the iOS app and test targets, wire the HealthKit entitlement, and provide the
 // privacy strings, signing settings, app display name, and export-compliance
 // metadata required to write the supported samples into Apple Health.
 //
@@ -57,6 +57,19 @@ let project = Project(
             infoPlist: .default,
             sources: ["generate_sleep_data/Tests/**"],
             resources: [],
+            dependencies: [.target(name: "generate_sleep_data")],
+            settings: .settings(
+                base: automaticSigningSettings
+            )
+        ),
+        .target(
+            name: "generate_sleep_dataUITests",
+            destinations: .iOS,
+            product: .uiTests,
+            bundleId: "com.laterwork.generate.health.dataUITests",
+            deploymentTargets: deploymentTargets,
+            infoPlist: .default,
+            sources: ["generate_sleep_data/UITests/**"],
             dependencies: [.target(name: "generate_sleep_data")],
             settings: .settings(
                 base: automaticSigningSettings

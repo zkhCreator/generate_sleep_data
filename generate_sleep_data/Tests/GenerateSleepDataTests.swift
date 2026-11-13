@@ -135,7 +135,7 @@ final class GenerateSleepDataTests: XCTestCase {
         XCTAssertEqual(request.valueMilliseconds, 82)
     }
 
-    func test_defaultWorkoutRequest_coversOneYearFourTimesPerWeek() {
+    func test_defaultWorkoutRequest_coversOneYearFourDaysPerWeek() {
         let now = makeDate(year: 2026, month: 4, day: 11, hour: 9, minute: 30)
 
         let request = WorkoutGenerationRequest.default(calendar: calendar, now: now)
@@ -143,6 +143,7 @@ final class GenerateSleepDataTests: XCTestCase {
         XCTAssertEqual(request.endDate, makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0))
         XCTAssertEqual(request.days, 365)
         XCTAssertEqual(request.workoutsPerWeek, 4)
+        XCTAssertEqual(request.workoutsPerDay, 1)
 
         let sessions = request.makeSessions(calendar: calendar)
         // 365 days at 4 active weekdays per week ≈ 208 sessions; allow slack for edges.
@@ -190,6 +191,88 @@ final class GenerateSleepDataTests: XCTestCase {
         )
 
         XCTAssertTrue(request.makeSessions(calendar: calendar).isEmpty)
+    }
+
+    func test_workoutMakeSessions_multipleWorkoutsRespectDailyAndWeeklyFrequency() {
+        for perWeek in 1...7 {
+            for perDay in WorkoutGenerationRequest.workoutsPerDayRange {
+                let request = WorkoutGenerationRequest(
+                    endDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),
+                    days: 28,
+                    workoutsPerWeek: perWeek,
+                    workoutsPerDay: perDay
+                )
+
+                let sessions = request.makeSessions(calendar: calendar)
+                let days = Dictionary(grouping: sessions) { calendar.startOfDay(for: $0.start) }
+                let activeWeekdays = WorkoutGenerationRequest.activeWeekdays(perWeek: perWeek)
+
+                XCTAssertEqual(sessions.count, 4 * perWeek * perDay)
+                XCTAssertEqual(days.count, 4 * perWeek)
+                XCTAssertEqual(sessions, request.makeSessions(calendar: calendar))
+                for (day, dailySessions) in days {
+                    XCTAssertTrue(activeWeekdays.contains(calendar.component(.weekday, from: day)))
+                    XCTAssertEqual(dailySessions.count, perDay)
+                    XCTAssertEqual(Set(dailySessions.map(\.kind)).count, perDay)
+                    for session in dailySessions {
+                        XCTAssertGreaterThan(session.end, session.start)
+                        XCTAssertTrue(calendar.isDate(session.start, inSameDayAs: session.end))
+                        XCTAssertGreaterThan(session.kilocalories, 0)
+                    }
+                }
+                for (previous, current) in zip(sessions, sessions.dropFirst()) {
+                    XCTAssertLessThanOrEqual(previous.end, current.start)
+                }
+            }
+        }
+    }
+
+    func test_workoutMakeSessions_maximumDailyFrequencyStaysWithinDayAcrossDaylightSaving() {
+        var calendar = self.calendar
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let request = WorkoutGenerationRequest(
+            endDate: makeDate(year: 2026, month: 11, day: 13, hour: 12, minute: 0),
+            days: 365,
+            workoutsPerWeek: 7,
+            workoutsPerDay: 5
+        )
+
+        let sessions = request.makeSessions(calendar: calendar)
+        let days = Dictionary(grouping: sessions) { calendar.startOfDay(for: $0.start) }
+
+        XCTAssertEqual(sessions.count, 365 * 5)
+        XCTAssertEqual(days.count, 365)
+        XCTAssertTrue(days.values.allSatisfy { $0.count == 5 })
+        for session in sessions {
+            XCTAssertTrue(calendar.isDate(session.start, inSameDayAs: session.end))
+        }
+        for (previous, current) in zip(sessions, sessions.dropFirst()) {
+            XCTAssertLessThanOrEqual(previous.end, current.start)
+        }
+    }
+
+    func test_workoutMakeSessions_invalidDailyFrequencyProducesNothing() {
+        var request = WorkoutGenerationRequest.default(calendar: calendar)
+
+        for perDay in [-1, 0, 6] {
+            request.workoutsPerDay = perDay
+            XCTAssertTrue(request.makeSessions(calendar: calendar).isEmpty)
+        }
+    }
+
+    func test_workoutPresets_preserveSelectedDailyFrequency() {
+        let now = makeDate(year: 2026, month: 4, day: 11, hour: 9, minute: 30)
+        for preset in WorkoutPreset.allCases {
+            var request = WorkoutGenerationRequest.default(calendar: calendar, now: now)
+            request.workoutsPerDay = 3
+            request.workoutsPerWeek = 7
+
+            preset.apply(to: &request, calendar: calendar, now: now)
+
+            XCTAssertEqual(request.days, preset.days)
+            XCTAssertEqual(request.workoutsPerWeek, 4)
+            XCTAssertEqual(request.workoutsPerDay, 3)
+        }
     }
 
     func test_hrvMakeSamples_buildsOneOrderedSamplePerDayWithVariation() throws {

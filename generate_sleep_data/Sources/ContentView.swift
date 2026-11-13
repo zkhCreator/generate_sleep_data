@@ -26,6 +26,7 @@ struct ContentView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .accessibilityIdentifier("healthDataMode")
                 }
 
                 Section("Health 权限") {
@@ -469,12 +470,19 @@ struct ContentView: View {
             }
 
             Stepper(value: workoutsPerWeekBinding, in: 1...7) {
-                LabeledContent("每周锻炼", value: "\(viewModel.workoutRequest.workoutsPerWeek) 次")
+                LabeledContent("每周锻炼", value: "\(viewModel.workoutRequest.workoutsPerWeek) 天")
             }
+            .accessibilityIdentifier("workoutsPerWeek")
+
+            Stepper(value: workoutsPerDayBinding, in: WorkoutGenerationRequest.workoutsPerDayRange) {
+                LabeledContent("每天锻炼", value: "\(viewModel.workoutRequest.workoutsPerDay) 次")
+            }
+            .accessibilityIdentifier("workoutsPerDay")
 
             Text(viewModel.workoutScheduleSummary)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .accessibilityIdentifier("workoutScheduleSummary")
         }
 
         Section("锻炼类型分布") {
@@ -504,7 +512,7 @@ struct ContentView: View {
                 .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
             }
         } footer: {
-            Text("会按每周固定次数，在所选天数内自动轮换跑步 / 步行 / 骑行 / 力量训练 / 徒步 / 瑜伽 / 游泳等锻炼，并写入活动能量与距离。清除入口只会删除当前范围内由本 app 写入的锻炼记录。生成 1 年数据需要写入约 200 条锻炼，过程可能需要数十秒。")
+            Text("会按每周锻炼天数和每天次数，在所选天数内自动轮换跑步 / 步行 / 骑行 / 力量训练 / 徒步 / 瑜伽 / 游泳等锻炼，并写入活动能量与距离。同一天的多次锻炼会错开时间。清除入口只会删除当前范围内由本 app 写入的锻炼记录。次数越多，写入所需时间越长。")
         }
     }
 
@@ -953,6 +961,13 @@ struct ContentView: View {
         Binding(
             get: { viewModel.workoutRequest.workoutsPerWeek },
             set: { viewModel.workoutRequest.workoutsPerWeek = $0 }
+        )
+    }
+
+    private var workoutsPerDayBinding: Binding<Int> {
+        Binding(
+            get: { viewModel.workoutRequest.workoutsPerDay },
+            set: { viewModel.workoutRequest.workoutsPerDay = $0 }
         )
     }
 
