@@ -124,6 +124,10 @@ struct ContentView: View {
                     weightSections
                 }
 
+                if viewModel.selectedMode == .water {
+                    waterSections
+                }
+
                 if let statusMessage = viewModel.statusMessage {
                     Section("结果") {
                         Text(statusMessage)
@@ -807,6 +811,49 @@ struct ContentView: View {
         } footer: {
             Text("每天写入 1 条 bodyMass sample（单位 kg），并标记为用户录入。删除入口只删除当前范围内由本 app 写入的体重记录。")
         }
+    }
+
+    @ViewBuilder
+    private var waterSections: some View {
+        Section("生成参数") {
+            DatePicker("最后一天", selection: $viewModel.waterRequest.endDate, displayedComponents: .date)
+            DatePicker("记录时间", selection: $viewModel.waterRequest.sampleTime, displayedComponents: .hourAndMinute)
+
+            Stepper(value: $viewModel.waterRequest.days, in: 1...365) {
+                LabeledContent("覆盖天数", value: "\(viewModel.waterRequest.days) 天")
+            }
+            .accessibilityIdentifier("waterDays")
+
+            Stepper(value: $viewModel.waterRequest.milliliters, in: 50...5000, step: 50) {
+                LabeledContent("每条水量", value: "\(viewModel.waterRequest.milliliters) 毫升")
+            }
+            .accessibilityIdentifier("waterMilliliters")
+
+            Text(viewModel.waterScheduleSummary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("waterScheduleSummary")
+        }
+        .disabled(viewModel.isWorking)
+
+        Section {
+            Button {
+                Task {
+                    await viewModel.performPrimaryAction()
+                }
+            } label: {
+                actionLabel
+            }
+
+            Button(role: .destructive) {
+                isShowingDeleteConfirmation = true
+            } label: {
+                Text(viewModel.clearButtonTitle)
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
     }
 
     @ViewBuilder

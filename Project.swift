@@ -32,7 +32,7 @@ let project = Project(
                 with: [
                     "CFBundleDisplayName": .string(displayName),
                     "NSHealthShareUsageDescription": "需要读取你授权的 Health 数据，包括 Apple Watch 记录的睡眠手腕温度；HealthKit 不允许第三方 app 写入手腕温度。",
-                    "NSHealthUpdateUsageDescription": "需要将生成的睡眠、HRV、静息心率、BMR、锻炼、步数、经期、体温和体重记录写入 Health，便于快速构造测试用健康记录。",
+                    "NSHealthUpdateUsageDescription": "需要将生成的睡眠、HRV、静息心率、BMR、锻炼、步数、经期、体温、体重和喝水记录写入 Health，便于快速构造测试用健康记录。",
                     "ITSAppUsesNonExemptEncryption": .boolean(false),
                     "UILaunchScreen": [
                         "UIColorName": "",

@@ -1,0 +1,67 @@
+/// Purpose:
+/// Verify that users can configure a drinking-water import from the main form.
+///
+/// Responsibilities:
+/// Select the water mode, edit the day count and volume, and verify that the
+/// preview and deletion confirmation refer to water records.
+///
+/// Non-Goals:
+/// This test does not grant HealthKit permissions or change Health data.
+import XCTest
+
+final class WaterImportUITests: XCTestCase {
+    @MainActor
+    func test_waterModeUpdatesPreviewAndShowsScopedDeletion() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        app.buttons["healthDataMode"].tap()
+        app.buttons["喝水"].tap()
+        XCTAssertTrue(app.navigationBars["喝水记录"].exists)
+
+        let dayIncrement = app.steppers["waterDays"].buttons["waterDays-Increment"]
+        reveal(dayIncrement, in: app)
+        dayIncrement.tap()
+
+        let volumeIncrement = app.steppers["waterMilliliters"].buttons["waterMilliliters-Increment"]
+        reveal(volumeIncrement, in: app)
+        volumeIncrement.tap()
+
+        let summary = app.staticTexts["waterScheduleSummary"]
+        reveal(summary, in: app)
+        XCTAssertTrue(summary.label.contains("将写入 2 条喝水记录"))
+        XCTAssertTrue(summary.label.contains("每条 300 毫升"))
+
+        let deleteButton = app.buttons["删除本模块当前范围数据"]
+        reveal(deleteButton, in: app)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "water-import-form"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        deleteButton.tap()
+        let message = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "会删除所选日期内由本 app 写入的喝水记录")).firstMatch
+        XCTAssertTrue(message.exists)
+        let cancel = app.buttons["取消"]
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            // A popover can omit its cancel button and dismiss on an outside tap.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        }
+        XCTAssertFalse(message.exists)
+    }
+
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<6 {
+            if element.isHittable { return }
+            let from = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let to = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+            from.press(forDuration: 0.05, thenDragTo: to)
+        }
+        XCTAssertTrue(element.isHittable, "Could not reveal \(element)")
+    }
+}

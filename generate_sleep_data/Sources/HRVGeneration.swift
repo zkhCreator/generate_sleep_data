@@ -25,6 +25,7 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
     case bodyTemperature
     case wristTemperature
     case weight
+    case water
 
     var id: String { rawValue }
 
@@ -50,6 +51,8 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "手腕温度（只读）"
         case .weight:
             return "体重"
+        case .water:
+            return "喝水"
         }
     }
 
@@ -75,6 +78,8 @@ enum HealthDataMode: String, CaseIterable, Identifiable {
             return "手腕温度"
         case .weight:
             return "体重数据"
+        case .water:
+            return "喝水记录"
         }
     }
 

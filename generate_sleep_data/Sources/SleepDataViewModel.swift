@@ -26,6 +26,7 @@ final class SleepDataViewModel: ObservableObject {
     @Published var menstrualRequest: MenstrualGenerationRequest
     @Published var bodyTemperatureRequest: BodyTemperatureGenerationRequest
     @Published var weightRequest: WeightGenerationRequest
+    @Published var waterRequest: WaterGenerationRequest
     @Published private(set) var authorizationState: HealthAuthorizationState
     @Published private(set) var isWorking = false
     @Published private(set) var statusMessage: String?
@@ -52,6 +53,7 @@ final class SleepDataViewModel: ObservableObject {
         self.menstrualRequest = MenstrualGenerationRequest.default(calendar: calendar, now: now())
         self.bodyTemperatureRequest = BodyTemperatureGenerationRequest.default(calendar: calendar, now: now())
         self.weightRequest = WeightGenerationRequest.default(calendar: calendar, now: now())
+        self.waterRequest = WaterGenerationRequest.default(calendar: calendar, now: now())
         self.authorizationState = healthStore.authorizationStatus(for: .sleep)
     }
 
@@ -128,6 +130,8 @@ final class SleepDataViewModel: ObservableObject {
                 return "Apple 不允许第三方 app 写入手腕温度。"
             case .weight:
                 return "现在可以把生成的体重记录直接写入到 Apple Health。"
+            case .water:
+                return "现在可以把生成的喝水记录写入到 Apple 健康。"
             }
         case .sharingDenied:
             return "请到系统设置里的 Health 权限页重新打开写入权限。"
@@ -153,6 +157,8 @@ final class SleepDataViewModel: ObservableObject {
                 return "手腕温度只支持读取授权，不能生成或写入。"
             case .weight:
                 return "首次写入前会弹出系统授权框，只申请 bodyMass 写入权限。"
+            case .water:
+                return "首次写入前会弹出系统授权框，只申请喝水记录的写入权限。"
             }
         case .unavailable:
             return "HealthKit 不支持当前运行环境。请在已开启 Health 的 iPhone 真机上运行。"
@@ -183,6 +189,8 @@ final class SleepDataViewModel: ObservableObject {
             return "申请读取手腕温度权限"
         case .weight:
             return authorizationState.isAuthorized ? "写入体重到 Health" : "授权并写入体重到 Health"
+        case .water:
+            return authorizationState.isAuthorized ? "写入喝水记录到 Health" : "授权并写入喝水记录到 Health"
         }
     }
 
@@ -393,6 +401,10 @@ final class SleepDataViewModel: ObservableObject {
         return "将写入 \(samples.count) 条体重 sample（每天 1 条，围绕 \(format(weightRequest.baselineKilograms)) kg 波动）。时间范围：\(rangeText)。"
     }
 
+    var waterScheduleSummary: String {
+        "将写入 \(waterRequest.days) 条喝水记录，每天 1 条，每条 \(waterRequest.milliliters) 毫升。\(waterDateRangeText(for: waterRequest))。"
+    }
+
     var clearConfirmationMessage: String {
         switch selectedMode {
         case .hrv:
@@ -411,6 +423,8 @@ final class SleepDataViewModel: ObservableObject {
             return "会删除当前时间范围内、由本 app 写入的体温记录。不会影响其他来源的体温数据。\(bodyTemperatureRequestRangeText)"
         case .weight:
             return "会删除当前时间范围内、由本 app 写入的体重记录。不会影响其他来源的体重数据。\(weightRequestRangeText)"
+        case .water:
+            return "会删除所选日期内由本 app 写入的喝水记录。\(waterDateRangeText(for: waterRequest))。"
         case .wristTemperature:
             return "手腕温度是 HealthKit 只读类型，本 app 不会生成或删除这类数据。"
         default:
@@ -591,6 +605,10 @@ final class SleepDataViewModel: ObservableObject {
             let result = try await self.healthStore.writeWeightData(for: self.weightRequest)
             return "\(result.sampleCount) 条"
         })
+        outcomes.append(await runBatchItem(title: HealthDataMode.water.title) {
+            let result = try await self.healthStore.writeWaterData(for: self.waterRequest)
+            return "\(result.sampleCount) 条"
+        })
 
         authorizationState = healthStore.authorizationStatus(for: selectedMode)
         let successes = outcomes.filter(\.isSuccess).map(\.message)
@@ -624,6 +642,11 @@ final class SleepDataViewModel: ObservableObject {
             await requestHealthAccess()
         case .weight:
             await generateWeightData()
+        case .water:
+            await performWaterAction { request in
+                let result = try await healthStore.writeWaterData(for: request)
+                return "已写入 \(result.sampleCount) 条喝水记录，每条 \(request.milliliters) 毫升。批次 ID：\(result.batchID.prefix(8))。"
+            }
         }
     }
 
@@ -645,6 +668,14 @@ final class SleepDataViewModel: ObservableObject {
             await deleteBodyTemperatureData()
         case .weight:
             await deleteWeightData()
+        case .water:
+            await performWaterAction { request in
+                let result = try await healthStore.deleteGeneratedWaterData(for: request)
+                if result.deletedSampleCount == 0 {
+                    return "所选日期内没有找到由本 app 写入的喝水记录。"
+                }
+                return "已删除 \(result.deletedSampleCount) 条喝水记录。"
+            }
         case .wristTemperature:
             return
         default:
@@ -1064,6 +1095,28 @@ final class SleepDataViewModel: ObservableObject {
         }
     }
 
+    private func performWaterAction(_ action: (WaterGenerationRequest) async throws -> String) async {
+        guard !isWorking else {
+            return
+        }
+
+        let request = waterRequest
+        isWorking = true
+        statusMessage = nil
+        defer {
+            refreshAuthorizationState()
+            isWorking = false
+        }
+
+        do {
+            try await ensureAuthorization(for: .water)
+            let result = try await action(request)
+            statusMessage = "\(result)\(waterDateRangeText(for: request))。"
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
     private func runBatchItem(
         title: String,
         operation: () async throws -> String
@@ -1172,6 +1225,14 @@ final class SleepDataViewModel: ObservableObject {
         }
 
         return "时间范围：\(Self.dateFormatter.string(from: first.date)) 到 \(Self.dateFormatter.string(from: last.date))"
+    }
+
+    private func waterDateRangeText(for request: WaterGenerationRequest) -> String {
+        guard let range = request.dateRange(calendar: calendar) else {
+            return "日期范围：未知"
+        }
+
+        return "日期范围：\(Self.dateFormatter.string(from: range.start)) 到 \(Self.dateFormatter.string(from: request.endDate))"
     }
 
     private static let dateTimeFormatter: DateFormatter = {

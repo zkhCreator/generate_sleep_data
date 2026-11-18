@@ -32,6 +32,7 @@ protocol HealthDataWriting: AnyObject {
     func writeMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualWriteResult
     func writeBodyTemperatureData(for request: BodyTemperatureGenerationRequest) async throws -> BodyTemperatureWriteResult
     func writeWeightData(for request: WeightGenerationRequest) async throws -> WeightWriteResult
+    func writeWaterData(for request: WaterGenerationRequest) async throws -> WaterWriteResult
     func deleteGeneratedSleepData(for request: SleepGenerationRequest) async throws -> SleepDeleteResult
     func deleteGeneratedHRVData(for request: HRVWriteRequest) async throws -> HRVDeleteResult
     func deleteGeneratedRestingHeartRateData(for request: RestingHeartRateGenerationRequest) async throws -> RestingHeartRateDeleteResult
@@ -41,6 +42,7 @@ protocol HealthDataWriting: AnyObject {
     func deleteGeneratedMenstrualData(for request: MenstrualGenerationRequest) async throws -> MenstrualDeleteResult
     func deleteGeneratedBodyTemperatureData(for request: BodyTemperatureGenerationRequest) async throws -> BodyTemperatureDeleteResult
     func deleteGeneratedWeightData(for request: WeightGenerationRequest) async throws -> WeightDeleteResult
+    func deleteGeneratedWaterData(for request: WaterGenerationRequest) async throws -> WaterDeleteResult
 }
 
 enum HealthAuthorizationState: Equatable {
@@ -163,6 +165,15 @@ struct WeightDeleteResult: Equatable {
     let deletedSampleCount: Int
 }
 
+struct WaterWriteResult: Equatable {
+    let batchID: String
+    let sampleCount: Int
+}
+
+struct WaterDeleteResult: Equatable {
+    let deletedSampleCount: Int
+}
+
 enum HealthStoreError: LocalizedError {
     case healthDataUnavailable
     case sleepTypeUnavailable
@@ -175,6 +186,7 @@ enum HealthStoreError: LocalizedError {
     case bodyTemperatureTypeUnavailable
     case wristTemperatureTypeUnavailable
     case weightTypeUnavailable
+    case waterTypeUnavailable
     case authorizationRequired
     case emptySleepRequest
     case emptyHRVRequest
@@ -185,6 +197,7 @@ enum HealthStoreError: LocalizedError {
     case emptyMenstrualRequest
     case emptyBodyTemperatureRequest
     case emptyWeightRequest
+    case emptyWaterRequest
 
     var errorDescription: String? {
         switch self {
@@ -210,6 +223,8 @@ enum HealthStoreError: LocalizedError {
             return "当前系统无法创建 appleSleepingWristTemperature 类型。"
         case .weightTypeUnavailable:
             return "当前系统无法创建 bodyMass 类型。"
+        case .waterTypeUnavailable:
+            return "当前系统无法创建 dietaryWater 类型。"
         case .authorizationRequired:
             return "没有拿到 Health 写入权限。"
         case .emptySleepRequest:
@@ -230,6 +245,8 @@ enum HealthStoreError: LocalizedError {
             return "没有可写入的体温数据。请检查天数和体温设置。"
         case .emptyWeightRequest:
             return "没有可写入的体重数据。请检查天数和体重设置。"
+        case .emptyWaterRequest:
+            return "喝水记录的天数和每条水量必须大于 0。"
         }
     }
 }
@@ -696,6 +713,36 @@ final class HealthKitStore: HealthDataWriting {
         )
     }
 
+    func writeWaterData(for request: WaterGenerationRequest) async throws -> WaterWriteResult {
+        let waterType = try authorizedWaterType()
+        let waterSamples = request.makeSamples()
+        guard !waterSamples.isEmpty else {
+            throw HealthStoreError.emptyWaterRequest
+        }
+
+        let batchID = UUID().uuidString
+        let milliliter = HKUnit.literUnit(with: .milli)
+        let samples = waterSamples.map { sample in
+            HKQuantitySample(
+                type: waterType,
+                quantity: HKQuantity(unit: milliliter, doubleValue: Double(sample.milliliters)),
+                start: sample.date,
+                end: sample.date,
+                metadata: [
+                    HKMetadataKeyWasUserEntered: true,
+                    Self.batchIDKey: batchID,
+                    Self.sampleKindKey: "dietaryWater",
+                ]
+            )
+        }
+
+        print("[HealthWrite][Water] preparing save. batchID=\(batchID) sampleCount=\(samples.count) millilitersPerSample=\(request.milliliters)")
+        try await save(samples)
+        print("[HealthWrite][Water] save succeeded. batchID=\(batchID)")
+
+        return WaterWriteResult(batchID: batchID, sampleCount: samples.count)
+    }
+
     func deleteGeneratedSleepData(for request: SleepGenerationRequest) async throws -> SleepDeleteResult {
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthStoreError.healthDataUnavailable
@@ -947,6 +994,24 @@ final class HealthKitStore: HealthDataWriting {
         return WeightDeleteResult(deletedSampleCount: deletedSampleCount)
     }
 
+    func deleteGeneratedWaterData(for request: WaterGenerationRequest) async throws -> WaterDeleteResult {
+        let waterType = try authorizedWaterType()
+        guard let range = request.dateRange() else {
+            throw HealthStoreError.emptyWaterRequest
+        }
+
+        let datePredicate = HKQuery.predicateForSamples(
+            withStart: range.start,
+            end: range.end,
+            options: .strictStartDate
+        )
+        let metadataPredicate = HKQuery.predicateForObjects(withMetadataKey: Self.batchIDKey)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [datePredicate, metadataPredicate])
+        let deletedSampleCount = try await deleteObjects(of: waterType, predicate: predicate)
+
+        return WaterDeleteResult(deletedSampleCount: deletedSampleCount)
+    }
+
     private func saveWorkout(session: WorkoutSession, batchID: String, index: Int) async throws {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = activityType(for: session.kind)
@@ -1063,6 +1128,8 @@ final class HealthKitStore: HealthDataWriting {
             return HKObjectType.quantityType(forIdentifier: .appleSleepingWristTemperature)
         case .weight:
             return HKObjectType.quantityType(forIdentifier: .bodyMass)
+        case .water:
+            return HKObjectType.quantityType(forIdentifier: .dietaryWater)
         }
     }
 
@@ -1089,6 +1156,8 @@ final class HealthKitStore: HealthDataWriting {
                 throw HealthStoreError.wristTemperatureTypeUnavailable
             case .weight:
                 throw HealthStoreError.weightTypeUnavailable
+            case .water:
+                throw HealthStoreError.waterTypeUnavailable
             }
         }
 
@@ -1097,7 +1166,7 @@ final class HealthKitStore: HealthDataWriting {
 
     private func shareTypes(for mode: HealthDataMode) throws -> Set<HKSampleType> {
         switch mode {
-        case .sleep, .hrv, .restingHeartRate, .bmr, .steps, .menstrual, .bodyTemperature, .weight:
+        case .sleep, .hrv, .restingHeartRate, .bmr, .steps, .menstrual, .bodyTemperature, .weight, .water:
             return [try requireSampleType(for: mode)]
         case .workout:
             var types: Set<HKSampleType> = [HKObjectType.workoutType()]
@@ -1188,6 +1257,19 @@ final class HealthKitStore: HealthDataWriting {
         }
 
         return weightType
+    }
+
+    private func authorizedWaterType() throws -> HKQuantityType {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            throw HealthStoreError.healthDataUnavailable
+        }
+        guard let waterType = try requireSampleType(for: .water) as? HKQuantityType else {
+            throw HealthStoreError.waterTypeUnavailable
+        }
+        guard healthStore.authorizationStatus(for: waterType) == .sharingAuthorized else {
+            throw HealthStoreError.authorizationRequired
+        }
+        return waterType
     }
 
     private func makeMenstrualSamples(

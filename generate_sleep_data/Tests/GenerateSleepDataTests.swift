@@ -513,6 +513,31 @@ final class GenerateSleepDataTests: XCTestCase {
         XCTAssertTrue(weight.makeSamples(calendar: calendar).isEmpty)
     }
 
+    func test_waterSamplesStayWithinSelectedDaysAcrossDaylightSaving() throws {
+        var calendar = self.calendar
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+
+        func localDate(day: Int, hour: Int = 0, minute: Int = 0) throws -> Date {
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute)))
+        }
+
+        let request = WaterGenerationRequest(
+            endDate: try localDate(day: 9, hour: 18),
+            sampleTime: try localDate(day: 7, hour: 2, minute: 30),
+            days: 3,
+            milliliters: 350
+        )
+        let samples = request.makeSamples(calendar: calendar)
+        let range = try XCTUnwrap(request.dateRange(calendar: calendar))
+
+        XCTAssertEqual(samples.map { calendar.component(.day, from: $0.date) }, [7, 8, 9])
+        XCTAssertEqual(samples.map(\.milliliters), [350, 350, 350])
+        XCTAssertEqual(samples.first?.date, try localDate(day: 7, hour: 2, minute: 30))
+        XCTAssertEqual(samples.last?.date, try localDate(day: 9, hour: 2, minute: 30))
+        XCTAssertEqual(range.start, try localDate(day: 7))
+        XCTAssertEqual(range.end, try localDate(day: 10))
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
