@@ -12,6 +12,37 @@ import XCTest
 @testable import generate_sleep_data
 
 final class GenerateSleepDataTests: XCTestCase {
+    func test_yearRangesIncludeLeapDays() {
+        let endDate = makeDate(year: 2026, month: 2, day: 28, hour: 19, minute: 0)
+
+        XCTAssertEqual(GenerationYears.allCases.map { $0.dayCount(endingOn: endDate, calendar: calendar) }, [365, 731, 1_096])
+
+        let leapDay = makeDate(year: 2024, month: 2, day: 29, hour: 0, minute: 0)
+        XCTAssertEqual(GenerationYears.one.dayCount(endingOn: leapDay, calendar: calendar), 366)
+    }
+
+    func test_threeYearRequestsExpandThroughBothEndsOfTheRange() throws {
+        let endDate = makeDate(year: 2026, month: 2, day: 28, hour: 23, minute: 0)
+        let firstDay = makeDate(year: 2023, month: 3, day: 1, hour: 0, minute: 0)
+        let dayCount = GenerationYears.three.dayCount(endingOn: endDate, calendar: calendar)
+        XCTAssertEqual(dayCount, GenerationYears.maximumDays)
+
+        var sleep = SleepGenerationRequest.default(calendar: calendar, now: endDate)
+        sleep.nights = dayCount
+        let sessions = sleep.makeSessions(calendar: calendar)
+        XCTAssertEqual(sessions.count, dayCount)
+        XCTAssertEqual(calendar.startOfDay(for: try XCTUnwrap(sessions.first).bedtime), firstDay)
+        XCTAssertEqual(calendar.startOfDay(for: try XCTUnwrap(sessions.last).bedtime), calendar.startOfDay(for: endDate))
+
+        var water = WaterGenerationRequest.default(calendar: calendar, now: endDate)
+        water.days = dayCount
+        let samples = water.makeSamples(calendar: calendar)
+        XCTAssertEqual(samples.count, dayCount)
+        XCTAssertEqual(calendar.startOfDay(for: try XCTUnwrap(samples.first).date), firstDay)
+        XCTAssertEqual(calendar.startOfDay(for: try XCTUnwrap(samples.last).date), calendar.startOfDay(for: endDate))
+        XCTAssertEqual(water.dateRange(calendar: calendar)?.start, firstDay)
+    }
+
     func test_makeSessions_buildsOrderedNightlySessionsWithStages() throws {
         let request = SleepGenerationRequest(
             sleepDate: makeDate(year: 2026, month: 4, day: 11, hour: 0, minute: 0),

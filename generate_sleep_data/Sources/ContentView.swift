@@ -13,6 +13,8 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var viewModel = SleepDataViewModel()
     @State private var isShowingDeleteConfirmation = false
+    @State private var isShowingBatchYears = false
+    @State private var isShowingModuleYears = false
 
     init() {}
 
@@ -60,6 +62,11 @@ struct ContentView: View {
                 }
 
                 Section {
+                    generationYearsControl("统一设置覆盖年数", isPresented: $isShowingBatchYears) { years in
+                        viewModel.setGenerationYears(years, for: HealthDataMode.allCases)
+                    }
+                    .accessibilityIdentifier("batchGenerationYears")
+
                     Button {
                         Task {
                             await viewModel.generateAllData()
@@ -136,6 +143,7 @@ struct ContentView: View {
                 }
             }
             .navigationTitle(viewModel.navigationTitle)
+            .disabled(viewModel.isWorking)
         }
         .task {
             viewModel.refreshAuthorizationState()
@@ -188,7 +196,9 @@ struct ContentView: View {
                 displayedComponents: [.hourAndMinute]
             )
 
-            Stepper(value: nightsBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: nightsBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("生成晚数", value: "\(viewModel.request.nights) 晚")
             }
 
@@ -207,6 +217,7 @@ struct ContentView: View {
             Text(viewModel.scheduleSummary)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .accessibilityIdentifier("sleepScheduleSummary")
         }
 
         Section("睡眠分期预览") {
@@ -273,7 +284,9 @@ struct ContentView: View {
                 displayedComponents: [.hourAndMinute]
             )
 
-            Stepper(value: hrvDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: hrvDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.hrvRequest.days) 天")
             }
 
@@ -341,7 +354,9 @@ struct ContentView: View {
                 displayedComponents: [.hourAndMinute]
             )
 
-            Stepper(value: restingHeartRateDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: restingHeartRateDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.restingHeartRateRequest.days) 天")
             }
 
@@ -405,7 +420,9 @@ struct ContentView: View {
                 displayedComponents: [.date]
             )
 
-            Stepper(value: bmrDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: bmrDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.bmrRequest.days) 天")
             }
 
@@ -469,7 +486,9 @@ struct ContentView: View {
                 displayedComponents: [.date]
             )
 
-            Stepper(value: workoutDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: workoutDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.workoutRequest.days) 天")
             }
 
@@ -546,7 +565,9 @@ struct ContentView: View {
                 displayedComponents: [.date]
             )
 
-            Stepper(value: stepDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: stepDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.stepRequest.days) 天")
             }
 
@@ -610,7 +631,9 @@ struct ContentView: View {
                 displayedComponents: [.date]
             )
 
-            Stepper(value: menstrualDaysBinding, in: 7...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: menstrualDaysBinding, in: 7...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.menstrualRequest.days) 天")
             }
 
@@ -684,7 +707,9 @@ struct ContentView: View {
                 displayedComponents: [.hourAndMinute]
             )
 
-            Stepper(value: bodyTemperatureDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: bodyTemperatureDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.bodyTemperatureRequest.days) 天")
             }
 
@@ -774,7 +799,9 @@ struct ContentView: View {
                 displayedComponents: [.hourAndMinute]
             )
 
-            Stepper(value: weightDaysBinding, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: weightDaysBinding, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.weightRequest.days) 天")
             }
 
@@ -819,7 +846,9 @@ struct ContentView: View {
             DatePicker("最后一天", selection: $viewModel.waterRequest.endDate, displayedComponents: .date)
             DatePicker("记录时间", selection: $viewModel.waterRequest.sampleTime, displayedComponents: .hourAndMinute)
 
-            Stepper(value: $viewModel.waterRequest.days, in: 1...365) {
+            moduleGenerationYearsControl
+
+            Stepper(value: $viewModel.waterRequest.days, in: 1...GenerationYears.maximumDays) {
                 LabeledContent("覆盖天数", value: "\(viewModel.waterRequest.days) 天")
             }
             .accessibilityIdentifier("waterDays")
@@ -854,6 +883,42 @@ struct ContentView: View {
             }
         }
         .disabled(viewModel.isWorking || viewModel.authorizationState == .unavailable)
+    }
+
+    private var moduleGenerationYearsControl: some View {
+        generationYearsControl("按年设置覆盖范围", isPresented: $isShowingModuleYears) { years in
+            viewModel.setGenerationYears(years, for: [viewModel.selectedMode])
+        }
+        .accessibilityIdentifier("moduleGenerationYears")
+    }
+
+    private func generationYearsControl(
+        _ title: LocalizedStringKey,
+        isPresented: Binding<Bool>,
+        apply: @escaping (GenerationYears) -> Void
+    ) -> some View {
+        Button {
+            isPresented.wrappedValue = true
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .confirmationDialog(title, isPresented: isPresented, titleVisibility: .visible) {
+            ForEach(GenerationYears.allCases, id: \.self) { years in
+                Button("\(years.rawValue) 年") {
+                    apply(years)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     @ViewBuilder

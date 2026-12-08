@@ -511,6 +511,41 @@ final class SleepDataViewModel: ObservableObject {
         statusMessage = nil
     }
 
+    func setGenerationYears(_ years: GenerationYears, for modes: [HealthDataMode]) {
+        func dayCount(endingOn date: Date) -> Int {
+            years.dayCount(endingOn: date, calendar: calendar)
+        }
+
+        for mode in modes {
+            switch mode {
+            case .sleep:
+                request.nights = dayCount(endingOn: request.sleepDate)
+            case .hrv:
+                hrvRequest.days = dayCount(endingOn: currentHRVRequest.recordDate)
+            case .restingHeartRate:
+                restingHeartRateRequest.days = dayCount(endingOn: restingHeartRateRequest.endDate)
+            case .bmr:
+                bmrRequest.days = dayCount(endingOn: bmrRequest.endDate)
+            case .workout:
+                workoutRequest.days = dayCount(endingOn: workoutRequest.endDate)
+            case .steps:
+                stepRequest.days = dayCount(endingOn: stepRequest.endDate)
+            case .menstrual:
+                menstrualRequest.days = dayCount(endingOn: menstrualRequest.endDate)
+            case .bodyTemperature:
+                bodyTemperatureRequest.days = dayCount(endingOn: bodyTemperatureRequest.endDate)
+            case .weight:
+                weightRequest.days = dayCount(endingOn: weightRequest.endDate)
+            case .water:
+                waterRequest.days = dayCount(endingOn: waterRequest.endDate)
+            case .wristTemperature:
+                break
+            }
+        }
+
+        statusMessage = nil
+    }
+
     func requestHealthAccess() async {
         guard !isWorking else {
             return
@@ -1238,7 +1273,7 @@ final class SleepDataViewModel: ObservableObject {
     private static let dateTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 HH:mm"
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
         return formatter
     }()
 
